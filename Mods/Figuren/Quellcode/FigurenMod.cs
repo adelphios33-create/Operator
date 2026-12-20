@@ -225,6 +225,8 @@ namespace Figuren.Spiel
             catch (Exception e) { Log.Warning("[Figuren] Markierung: " + e.Message); }
             try { Waffen.Tick(Time.deltaTime); }
             catch (Exception e) { Log.Warning("[Figuren] Waffen: " + e.Message); }
+            try { Immo.Takt(); }
+            catch (Exception e) { Log.Warning("[Figuren] Immobilien: " + e.Message); }
 
             Action[] liste;
             lock (naechsterFrame)
@@ -248,7 +250,7 @@ namespace Figuren.Spiel
         {
             var f = FigurHolen(id);
             var r = f == null ? null : RolleVon(f);
-            if (r != null && r.IstKi) return XUiC_FigKi.Oeffnen(sp, id);
+            if (r != null && Rollen.KiErlaubt(r)) return XUiC_FigKi.Oeffnen(sp, id);
             return XUiC_FigGespraech.Oeffnen(sp, id);
         }
 
@@ -270,7 +272,7 @@ namespace Figuren.Spiel
                 if (f == null) continue;
                 gesehen.Add(f.entityId);
                 var r = RolleVon(f);
-                string klasse = r != null && r.IstKi ? "figur_ki" : "figur_npc";
+                string klasse = r != null && Rollen.KiErlaubt(r) ? "figur_ki" : "figur_npc";
                 string schluessel = klasse + "|" + (r != null ? r.Name : "");
                 string alt;
                 if (markiert.TryGetValue(f.entityId, out alt) && alt == schluessel) continue;

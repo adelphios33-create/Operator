@@ -48,7 +48,9 @@ static class KiAnzeige
     public static string Sicher(string t) { return (t ?? "").Replace('[', '(').Replace(']', ')'); }
 
     /// <summary>Nachrichten, die ins Fenster passen. "zurueck" = so viele neueste Nachrichten werden übersprungen (Blättern).</summary>
-    public static string Verlauf(KiGespraech g, string name, int zurueck, out int angezeigt)
+    public static string Verlauf(KiGespraech g, string name, int zurueck, out int angezeigt) { return Verlauf(g, name, zurueck, out angezeigt, MaxZeichen); }
+
+    public static string Verlauf(KiGespraech g, string name, int zurueck, out int angezeigt, int maxZeichen)
     {
         angezeigt = 0;
         int ende = Math.Max(0, g.Nachrichten.Count - Math.Max(0, zurueck));
@@ -58,8 +60,8 @@ static class KiAnzeige
         {
             var n = g.Nachrichten[i];
             string zeile = (n.Wer == "assistant" ? name + ": " : "Du: ") + Sicher(n.Text);
-            if (zeichen + zeile.Length > MaxZeichen && teile.Count > 0) break;
-            if (zeile.Length > MaxZeichen) zeile = "..." + zeile.Substring(zeile.Length - MaxZeichen);
+            if (zeichen + zeile.Length > maxZeichen && teile.Count > 0) break;
+            if (zeile.Length > maxZeichen) zeile = "..." + zeile.Substring(zeile.Length - maxZeichen);
             teile.Insert(0, zeile);
             zeichen += zeile.Length;
             angezeigt++;
@@ -184,6 +186,14 @@ public class XUiC_FigGespraech : XUiController
             xui.playerUI.windowManager.CloseIfOpen(Gruppe);
             return;
         }
+        if (ziel.Equals("ki", StringComparison.OrdinalIgnoreCase))
+        {
+            int id = figurId;
+            var sp = xui.playerUI.entityPlayer;
+            xui.playerUI.windowManager.CloseIfOpen(Gruppe);
+            FigurenMod.Spaeter(() => XUiC_FigKi.Oeffnen(sp, id));
+            return;
+        }
         var neu = rolle.Holen(ziel);
         if (neu == null) { ersatzText = "(Abschnitt [" + ziel + "] fehlt in " + rolle.Datei + ".txt)"; abschnitt = null; }
         else { abschnitt = neu; ersatzText = ""; }
@@ -196,6 +206,7 @@ public class XUiC_FigGespraech : XUiController
             ? abschnitt.Antworten.Take(MaxWahl).ToList()
             : new List<Antwort> { new Antwort { Text = "Tschüss", Ziel = "ende" } };
         textJetzt = abschnitt != null ? Rollen.Variante(abschnitt.Text, rolle) : ersatzText;
+        if (textJetzt.Contains("{Immobilien}")) textJetzt = textJetzt.Replace("{Immobilien}", Immo.KurzListe(rolle != null ? rolle.Stadt : ""));
         if (abschnitt != null) Stimmen.Sprechen(FigurenMod.FigurHolen(figurId), textJetzt);
         for (int i = 0; i < MaxWahl; i++)
         {
@@ -712,14 +723,22 @@ public class XUiC_FigKi : XUiController
         string spieler = sp != null ? sp.EntityName : "";
         string name = rolle.Name;
         status = name + " denkt nach ...";
+        string gesendet = text;
         Ki.Fragen(rolle, spieler, text, fehler =>
         {
             if (Instanz == null) return;
+            Instanz.TextZurueck(fehler, gesendet);
             Instanz.status = fehler ?? "";
             Instanz.zurueck = 0;
             Instanz.RefreshBindings(true);
         });
         RefreshBindings(true);
+    }
+
+    /// <summary>Bei einem Fehler (z. B. LM Studio aus) steht die gesendete Nachricht wieder im Eingabefeld.</summary>
+    void TextZurueck(string fehler, string text)
+    {
+        try { if (!string.IsNullOrEmpty(fehler) && eingabe != null && string.IsNullOrEmpty(eingabe.Text)) eingabe.Text = text; } catch (Exception) { }
     }
 
     void Neubeginn()
@@ -805,7 +824,7 @@ public class XUiC_FigLeitung : XUiController
     {
         var l = new List<Rolle>();
         l.Add(Ki.Erzaehler);
-        l.AddRange(Rollen.Liste.Where(r => r.IstKi && r.InLeitung));
+        l.AddRange(Rollen.Liste.Where(r => r.IstKi && r.InLeitung && Rollen.KiErlaubt(r)));
         return l;
     }
 
@@ -993,6 +1012,7 @@ public class XUiC_FigLeitung : XUiController
         }
         if (KiAnzeige.Befehl(r.Name, text, out meldung)) { eingabe.Text = ""; status = meldung; gedView = true; evView = false; infoText = ""; RefreshBindings(true); return; }
         if (Ki.Wartet(r.Name)) { status = r.Name + " antwortet noch ..."; RefreshBindings(true); return; }
+        string original = text;
         if (r.Spielleiter && evView && evId > 0)
         {
             var ev = GameOperator.Holen(evId);
@@ -1009,11 +1029,18 @@ public class XUiC_FigLeitung : XUiController
         Ki.Fragen(r, spieler, text, fehler =>
         {
             if (Instanz == null) return;
+            Instanz.TextZurueck(fehler, original);
             Instanz.status = fehler ?? "";
             Instanz.zurueck = 0;
             Instanz.RefreshBindings(true);
         }, !r.Spielleiter);
         RefreshBindings(true);
+    }
+
+    /// <summary>Bei einem Fehler (z. B. LM Studio aus) steht die gesendete Nachricht wieder im Eingabefeld.</summary>
+    void TextZurueck(string fehler, string text)
+    {
+        try { if (!string.IsNullOrEmpty(fehler) && eingabe != null && string.IsNullOrEmpty(eingabe.Text)) eingabe.Text = text; } catch (Exception) { }
     }
 
     void Neubeginn()
@@ -1043,9 +1070,9 @@ public class XUiC_FigLeitung : XUiController
         if (gedView) return KiAnzeige.Gedaechtnis(g, r.Name);
         if (g.Nachrichten.Count == 0)
             return r.Spielleiter
-                ? "(Beschreibe unten deine Lage und frag den Operator, zum Beispiel: Ich habe in Springfield eine Wohnung gekauft und gehe jetzt rein. Was könnte passieren?)\n\nSzenarien: der Operator schlägt mindestens drei mögliche Ereignisse vor (Text im Eingabefeld = Thema).\nWelt entwickeln: was sich ohne dich in der Welt tut.\nEreignisse: alle Vorschläge, Planungen, aktiven und abgeschlossenen Ereignisse, mit Knöpfen zum Planen, Freigeben, Aktivieren, Abschließen.\nBefehle: /hilfe"
+                ? "(Schreib dem Operator einfach wie in einem Chat. Zum Beispiel:\n- Ich möchte mit David reden. (Der Operator spielt dann David.)\n- Leg eine neue Figur an: Mara, Ärztin in Springfield, ruhig und streng.\n- Der Banker in Berlin soll ab jetzt Viktor Hahn heißen.\n- Ich habe in Springfield eine Wohnung gekauft. Was könnte passieren?)\n\nSzenarien: der Operator schlägt mindestens drei mögliche Ereignisse vor (Text im Eingabefeld = Thema).\nWelt entwickeln: was sich ohne dich in der Welt tut.\nEreignisse: alle Vorschläge, Planungen, aktiven und abgeschlossenen Ereignisse, mit Knöpfen zum Planen, Freigeben, Aktivieren, Abschließen.\nBefehle: /hilfe"
                 : "(Noch kein Gespräch. Du erreichst " + r.Name + " aus der Ferne. Schreib unten etwas und drück Enter.)\n\nTipp: /merke Text speichert einen festen Fakt.";
-        return KiAnzeige.Verlauf(g, r.Name, zurueck, out angezeigt);
+        return KiAnzeige.Verlauf(g, r.Name, zurueck, out angezeigt, 2800);
     }
 
     public override bool GetBindingValue(ref string _value, string _bindingName)

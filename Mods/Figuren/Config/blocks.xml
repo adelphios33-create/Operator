@@ -23,5 +23,17 @@
       <property name="FilterTags" value="MC_building,SC_decor" />
     </block>
 
+    <!-- Immobilien-Server: Serverschrank, zeigt alle Immobilien-Schilder als Liste (nach Stadt oder Firma, Reiter Besitz/Verkauft). E = öffnen. -->
+    <block name="immoServer">
+      <property name="Extends" value="decoServerRackBlue" />
+      <property name="Class" value="Immobilienserver, Figuren" />
+      <property name="CreativeMode" value="Player" />
+      <property name="CustomIcon" value="decoServerRackWhite" />
+      <property name="CustomIconTint" value="3f8fd0" />
+      <property name="DescriptionKey" value="immoServerDesc" />
+      <property name="Group" value="Building,advBuilding" />
+      <property name="FilterTags" value="MC_building,SC_decor" />
+    </block>
+
   </append>
 </configs>

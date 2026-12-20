@@ -589,43 +589,94 @@ namespace Figuren.Spiel
                 if (f.Jumping && !f.isSwimming) f.Jumping = false;
                 if (f.isSwimming) { luftZeit[id] = 0f; schwebZeit[id] = 0f; return; }
 
+                // 1) Kein Schwung nach oben, egal woher (Sprung, Anstoßen, Wurzelbewegung der Animation).
+                if (f.motion.y > 0f) f.motion.y = 0f;
+
                 float t;
                 luftZeit.TryGetValue(id, out t);
                 t = f.onGround ? 0f : t + dt;
                 luftZeit[id] = t;
 
-                // Abstand zum Boden: nur alle 0,2 s messen (Strahl nach unten)
-                float takt;
-                bodenPruefung.TryGetValue(id, out takt);
-                takt -= dt;
-                float schweb;
-                schwebZeit.TryGetValue(id, out schweb);
-                bool pruefen = takt <= 0f || t > 1.5f;
-                if (!pruefen) { bodenPruefung[id] = takt; return; }
-                bodenPruefung[id] = 0.2f;
-
+                // 2) Boden direkt unter der Figur, jeden Frame (Figuren, Spieler, Zombies, Fahrzeuge zählen nicht als Boden)
                 float bodenY;
                 bool boden = Umher.BodenUnter(f.position + Vector3.up * 0.6f, 60f, out bodenY);
                 float hoehe = boden ? f.position.y - bodenY : 99f;
-                schweb = boden && hoehe > 1.2f ? schweb + 0.2f : 0f;
-                schwebZeit[id] = schweb;
 
                 float unterPlatz = p.Y - f.position.y;
                 if ((!boden && t > 1.5f) || unterPlatz > 12f)
                 {
                     Zurueck(f, p, !boden ? "fällt, kein Boden unter ihr" : (unterPlatz.ToString("0.0") + " m unter ihrem Platz"));
+                    return;
                 }
-                else if (boden && (t > 1.5f || schweb >= 0.6f))
+                if (!boden) return;
+
+                // 3) Mehr als 0,35 m über dem Boden: sofort hinstellen (normale Stufen/Treppen sind kleiner).
+                //    Nur wenn laut Weltdaten unter den Füßen wirklich kein fester Block ist und unter dem Zielpunkt einer ist -
+                //    so wird keine Figur durch einen Boden gedrückt, dessen Kollision gerade noch lädt.
+                if (hoehe > ErlaubteHoehe && !FesterBlock(f.position.x, f.position.y - 0.15f, f.position.z) && FesterBlock(f.position.x, bodenY - 0.15f, f.position.z))
                 {
-                    if (Laufen.Laeuft(id)) Laufen.Stoppen(f);
-                    Umher.Pause(f, 8f);
                     f.motion = Vector3.zero;
-                    f.SetPosition(new Vector3(f.position.x, bodenY + 0.05f, f.position.z), true);
-                    luftZeit[id] = 0f; schwebZeit[id] = 0f;
-                    Log.Out("[Figuren] Figur #" + id + " war " + hoehe.ToString("0.0") + " m über dem Boden - auf den Boden gestellt.");
+                    f.SetPosition(new Vector3(f.position.x, bodenY + 0.02f, f.position.z), true);
+                    luftZeit[id] = 0f;
+                    Hingestellt++;
+                    int n;
+                    hingestelltProFigur.TryGetValue(id, out n);
+                    hingestelltProFigur[id] = ++n;
+                    if (n == 1 || n % 50 == 0)
+                        Log.Out("[Figuren] Bodenbindung #" + id + ": war " + hoehe.ToString("0.00") + " m über dem Boden - hingestellt (" + n + "x bei dieser Figur).");
                 }
+
+                // 4) Auf einem Dach, Haufen oder Baum gelandet (deutlich über ihrem Platz, ohne dass ein Weg dorthin führt) -> zurück an den Platz
+                float ueberPlatz = f.position.y - p.Y;
+                float hoch;
+                schwebZeit.TryGetValue(id, out hoch);
+                hoch = ueberPlatz > 3.5f && !Laufen.Laeuft(id) ? hoch + dt : 0f;
+                schwebZeit[id] = hoch;
+                if (hoch > 1.0f) Zurueck(f, p, ueberPlatz.ToString("0.0") + " m über ihrem Platz (Dach/Haufen)");
             }
             catch (Exception) { }
+        }
+
+        /// <summary>Weltdaten (nicht Kollision): steht an dieser Stelle ein Block, auf dem man stehen kann?</summary>
+        static bool FesterBlock(float x, float y, float z)
+        {
+            try
+            {
+                var b = GameManager.Instance.World.GetBlock(new Vector3i(Mathf.FloorToInt(x), Mathf.FloorToInt(y), Mathf.FloorToInt(z)));
+                return !b.isair && b.Block != null && b.Block.IsCollideMovement;
+            }
+            catch (Exception) { return true; }
+        }
+
+        /// <summary>So hoch darf eine Figur über dem Boden sein, bevor sie hingestellt wird.</summary>
+        public const float ErlaubteHoehe = 0.35f;
+        /// <summary>Zähler für "npc boden".</summary>
+        public static int Hingestellt;
+        static readonly Dictionary<int, int> hingestelltProFigur = new Dictionary<int, int>();
+
+        /// <summary>Test: nächste Figur 3 m anheben und nach oben stoßen. Mit Bodenbindung steht sie im nächsten Bild wieder unten.</summary>
+        public static string BodenTest(EntityFigur f)
+        {
+            if (f == null) return "Keine Figur.";
+            float vorher = f.position.y;
+            f.SetPosition(new Vector3(f.position.x, f.position.y + 3f, f.position.z), true);
+            f.motion = new Vector3(0f, 0.8f, 0f);
+            try { f.Jumping = true; } catch (Exception) { }
+            return "Figur #" + f.entityId + " 3 m angehoben und nach oben gestoßen (vorher Höhe " + vorher.ToString("0.0") + "). Sie muss sofort wieder unten stehen. Kontrolle: npc boden";
+        }
+
+        public static string BodenBericht(EntityFigur f)
+        {
+            string s = "Bodenbindung: insgesamt " + Hingestellt + "x hingestellt, erlaubt höchstens " + ErlaubteHoehe + " m über dem Boden.";
+            if (f != null)
+            {
+                float y; int n;
+                hingestelltProFigur.TryGetValue(f.entityId, out n);
+                bool b = Umher.BodenUnter(f.position + Vector3.up * 0.6f, 60f, out y);
+                s += "\nNächste Figur #" + f.entityId + ": " + (b ? (f.position.y - y).ToString("0.00") + " m über dem Boden" : "kein Boden gefunden")
+                     + ", am Boden laut Spiel: " + (f.onGround ? "ja" : "nein") + ", hingestellt " + n + "x, Sprünge gesperrt " + f.SpruengeGesperrt + "x";
+            }
+            return s;
         }
 
         static void Zurueck(EntityFigur f, Platz p, string grund)
@@ -677,6 +728,6 @@ namespace Figuren.Spiel
         }
 
         /// <summary>Nach dem Neuaufstellen (neue Nummer) muss die Waffe neu in die Hand.</summary>
-        public static void Vergessen(int id) { luftZeit.Remove(id); schwebZeit.Remove(id); bodenPruefung.Remove(id); ziele.Remove(id); ausgeruestet.Remove(id); pause.Remove(id); ruhe.Remove(id); lageGesetzt.Remove(id); grundLage.Remove(id); }
+        public static void Vergessen(int id) { hingestelltProFigur.Remove(id); luftZeit.Remove(id); schwebZeit.Remove(id); bodenPruefung.Remove(id); ziele.Remove(id); ausgeruestet.Remove(id); pause.Remove(id); ruhe.Remove(id); lageGesetzt.Remove(id); grundLage.Remove(id); }
     }
 }

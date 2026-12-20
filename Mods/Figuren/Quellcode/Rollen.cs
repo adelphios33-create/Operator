@@ -31,6 +31,8 @@ namespace Figuren.Kern
         public string Start = "";
         /// <summary>Text aus dem Abschnitt [ki]: Persönlichkeit/Backstory für LM Studio. Gesetzt = Typ 2 (KI-Figur).</summary>
         public string KiText = "";
+        /// <summary>Kurzfassung aus Rollen/Kurz/&lt;Datei&gt;.txt (geht statt KiText ans Modell, wenn "Kurzfassung: ja").</summary>
+        public string KiKurz = "";
         public bool IstKi { get { return KiText.Length > 0; } }
         /// <summary>Nur der Erzähler im Leitungsfenster (keine Figur in der Welt).</summary>
         public bool Spielleiter = false;
@@ -70,6 +72,9 @@ namespace Figuren.Kern
         /// <summary>Vorlage: wählbare Branchen (Zeile "Branchen: ..."). Figur: ihre Branche.</summary>
         public List<string> Branchen = new List<string>();
         public string Branche = "";
+        /// <summary>Feste Beziehungen zu anderen Figuren (Zeilen "Beziehung: Name = Art und Beschreibung").
+        /// Werden nur in den KI-Kontext genommen, wenn die genannte Person im Gespräch gerade vorkommt.</summary>
+        public List<string> Beziehungen = new List<string>();
         /// <summary>Zeile "Firma: ja": Vorlage mit Firmenname, Branche und Firmengröße (Unternehmer). Figur: ihre Firma und Größe.</summary>
         public bool FirmaFelder = false;
         public string FirmaName = "";
@@ -253,6 +258,26 @@ namespace Figuren.Kern
             return 0;
         }
 
+        /// <summary>Ziel einer Beziehungszeile ("David = Freund ..." -> "David").</summary>
+        public static string BeziehungZiel(string zeile)
+        {
+            int gl = (zeile ?? "").IndexOf('=');
+            return gl > 0 ? zeile.Substring(0, gl).Trim() : "";
+        }
+
+        /// <summary>Kommt der Name (ganz, oder ein Namensteil ab 4 Buchstaben als ganzes Wort) im Text vor?</summary>
+        public static bool NameKommtVor(string name, string text)
+        {
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(text)) return false;
+            if (System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<![\wÄÖÜäöüß])" + System.Text.RegularExpressions.Regex.Escape(name.Trim()) + @"(?![\wÄÖÜäöüß])", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return true;
+            foreach (var teil in name.Split(new[] { ' ', '-', '.' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (teil.Length < 4 || teil.Equals("Regierung", StringComparison.OrdinalIgnoreCase)) continue;
+                if (System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<![\wÄÖÜäöüß])" + System.Text.RegularExpressions.Regex.Escape(teil) + @"(?![\wÄÖÜäöüß])", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return true;
+            }
+            return false;
+        }
+
         /// <summary>Ausführlicher Name einer Branche (oder die Branche selbst, wenn keiner hinterlegt ist).</summary>
         public static string BrancheText(Rolle v, string branche)
         {
@@ -317,14 +342,29 @@ namespace Figuren.Kern
                 Datei = v.Datei, Name = name, Titel = titel.Trim(), Aussehen = AussehenOderStandard(aussehen),
                 Start = v.Start, Abschnitte = v.Abschnitte, InLeitung = false, Vorlage = false,
                 VorlageName = v.Name, Stadt = stadt, Immobilien = v.Immobilien, Finanzen = v.Finanzen, Branche = branche, FirmaName = firma, Groesse = groesse,
-                Waffe = v.Waffe, Haltung = v.Haltung,
-                KiText = v.KiText.Length > 0 ? (frau ? "Wichtig: " + name + " ist eine Frau. Sprich von dir in weiblicher Form; Angaben mit \"er\" in dieser Beschreibung gelten für dich als \"sie\".\n" : "") + Ersetzen(v.KiText, name, stadt, branche, brancheText, firma, groesse) : ""
+                Waffe = v.Waffe, Haltung = v.Haltung, Beziehungen = v.Beziehungen,
+                KiText = v.KiText.Length > 0 ? (frau ? "Wichtig: " + name + " ist eine Frau. Sprich von dir in weiblicher Form; Angaben mit \"er\" in dieser Beschreibung gelten für dich als \"sie\".\n" : "") + Ersetzen(Kurzfassung && v.KiKurz.Length > 0 ? v.KiKurz : v.KiText, name, stadt, branche, brancheText, firma, groesse) : ""
             };
             Instanzen[name] = r;
             return r;
         }
 
         /// <summary>Liest alle .txt-Dateien neu ein (außer solchen, die mit _ beginnen). Gibt eine kurze Meldung zurück.</summary>
+        /// <summary>Kurzfassungen aus Rollen/Kurz/ benutzen (KI.txt "Kurzfassung: ja/nein").</summary>
+        public static bool Kurzfassung = true;
+
+        /// <summary>Nur diese Rollen (Dateiname, Name oder Grundrolle) reden in der Welt frei über die KI (KI.txt "KI-Chat:").
+        /// Alle anderen KI-Rollen nutzen ihren festen Dialog ([start] ...), solange sie einen haben. "alle" = wie früher.</summary>
+        public static HashSet<string> KiChat = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Unternehmer", "Buergermeister", "Bürgermeister" };
+
+        public static bool KiErlaubt(Rolle r)
+        {
+            if (r == null || !r.IstKi) return false;
+            if (r.Spielleiter || KiChat.Contains("alle")) return true;
+            if (r.Abschnitte.Count == 0) return true;   // ohne festen Dialog bleibt die Figur bei der KI
+            return KiChat.Contains(r.Datei) || KiChat.Contains(r.Name) || (!string.IsNullOrEmpty(r.VorlageName) && KiChat.Contains(r.VorlageName));
+        }
+
         public static string Laden()
         {
             var neu = new List<Rolle>();
@@ -339,6 +379,9 @@ namespace Figuren.Kern
                     var zeilen = File.ReadAllLines(pfad, Encoding.UTF8);
                     if (zeilen.Any(w => w.Trim().Equals("#aus", StringComparison.OrdinalIgnoreCase))) continue;
                     var r = Lesen(zeilen, datei);
+                    string kp = Path.Combine(Path.Combine(Ordner, "Kurz"), datei + ".txt");
+                    if (r.IstKi && File.Exists(kp))
+                        r.KiKurz = string.Join("\n", File.ReadAllLines(kp, Encoding.UTF8).Where(w => !w.TrimStart().StartsWith("#")).ToArray()).Trim();
                     if (neu.Any(w => string.Equals(w.Name, r.Name, StringComparison.OrdinalIgnoreCase)))
                         fehler.Add(datei + ": Name '" + r.Name + "' gibt es doppelt");
                     else neu.Add(r);
@@ -392,6 +435,10 @@ namespace Figuren.Kern
                         r.Aussehen = AussehenOderStandard(r.AussehenListe.Count > 0 ? r.AussehenListe[0] : v);
                     }
                     else if (k == "vorlage") r.Vorlage = v.Equals("ja", StringComparison.OrdinalIgnoreCase) || v.Equals("an", StringComparison.OrdinalIgnoreCase);
+                    else if (k == "beziehung")
+                    {
+                        if (v.IndexOf('=') > 0) r.Beziehungen.Add(v);
+                    }
                     else if (k == "branchen")
                     {
                         r.Branchen.Clear();

@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using Figuren.Kern;
 using Figuren.Spiel;
@@ -23,6 +24,10 @@ namespace Figuren.Spiel
         public int Status;          // 0 zu verkaufen, 1 reserviert, 2 verkauft
         public string Notiz = "";
         public int X, Y, Z;
+        /// <summary>Aktueller Inhaber, automatisch aus der Beschreibung gelesen ("Inhaber: BN Invest AG").</summary>
+        public string Inhaber = "";
+        /// <summary>Firma, die das Objekt angeboten hat (bleibt stehen, wenn der Inhaber nach dem Verkauf wechselt).</summary>
+        public string Anbieter = "";
     }
 
     public static class Immo
@@ -91,6 +96,181 @@ namespace Figuren.Spiel
                    + (a.Saeuberung > 0 ? ", Säuberung ca. " + Dukes(a.Saeuberung) : "");
         }
 
+        // ---------- Inhaber aus der Beschreibung, Schildtext, Takt ----------
+
+        static readonly string[] InhaberWoerter = { "inhaberin", "inhaber", "eigentümerin", "eigentümer", "eigentuemer", "besitzerin", "besitzer" };
+
+        /// <summary>Liest "Inhaber: Name" (auch Eigentümer/Besitzer, mit : = - oder Anführungszeichen) aus der Beschreibung. Leer, wenn keiner dasteht.</summary>
+        public static string InhaberAus(string notiz)
+        {
+            if (string.IsNullOrEmpty(notiz)) return "";
+            string t = notiz;
+            int best = -1, len = 0;
+            foreach (var w in InhaberWoerter)
+            {
+                int k = t.IndexOf(w, StringComparison.OrdinalIgnoreCase);
+                if (k >= 0 && (best < 0 || k < best)) { best = k; len = w.Length; }
+            }
+            if (best < 0) return "";
+            string rest = t.Substring(best + len);
+            rest = rest.TrimStart(' ', ':', '=', '-', '\u2013', '"', '\u201E', '\u201C', '\u201D', '\'', '\t');
+            int ende = rest.IndexOfAny(new[] { ';', '|', '\n', '\r' });
+            if (ende >= 0) rest = rest.Substring(0, ende);
+            rest = rest.Trim(' ', '"', '\u201E', '\u201C', '\u201D', '\'', '.', ',', '\t');
+            return rest.Length > 60 ? rest.Substring(0, 60) : rest;
+        }
+
+        /// <summary>Namen der Firmen der Wirtschaft-Mod (nur lesen, per Reflection). Leer, wenn die Wirtschaft-Mod fehlt.</summary>
+        public static List<string> FirmenNamen()
+        {
+            var res = new List<string>();
+            try
+            {
+                var stand = WirtschaftBruecke.StandHolen();
+                if (stand == null) return res;
+                object lst = null;
+                var f = stand.GetType().GetField("Unternehmen", BindingFlags.Public | BindingFlags.Instance);
+                if (f != null) lst = f.GetValue(stand);
+                else
+                {
+                    var p = stand.GetType().GetProperty("Unternehmen", BindingFlags.Public | BindingFlags.Instance);
+                    if (p != null) lst = p.GetValue(stand, null);
+                }
+                var en = lst as System.Collections.IEnumerable;
+                if (en == null) return res;
+                foreach (var u in en)
+                {
+                    if (u == null) continue;
+                    var nf = u.GetType().GetField("Name", BindingFlags.Public | BindingFlags.Instance);
+                    string n = nf == null ? "" : (nf.GetValue(u) as string);
+                    if (!string.IsNullOrEmpty(n)) res.Add(n);
+                }
+            }
+            catch (Exception) { }
+            return res;
+        }
+
+        static string Schluessel(string n) { return (n ?? "").Replace(" ", "").Replace(".", "").Trim().ToLowerInvariant(); }
+
+        /// <summary>Schreibweise vereinheitlichen: gleicht mit den Firmen der Wirtschaft-Mod und mit schon bekannten Namen ab.</summary>
+        public static string Normal(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            string k = Schluessel(name);
+            foreach (var f in FirmenNamen()) if (Schluessel(f) == k) return f;
+            var l = Liste;
+            if (l != null)
+                foreach (var i in l)
+                {
+                    if (i.Anbieter.Length > 0 && Schluessel(i.Anbieter) == k) return i.Anbieter;
+                    if (i.Inhaber.Length > 0 && Schluessel(i.Inhaber) == k) return i.Inhaber;
+                }
+            return name;
+        }
+
+        /// <summary>Liest den Inhaber aus der Beschreibung und ordnet das Objekt der Firma zu. true, wenn sich etwas geändert hat.</summary>
+        public static bool Auswerten(Immobilie i)
+        {
+            if (i == null) return false;
+            if (i.Inhaber == null) i.Inhaber = "";
+            if (i.Anbieter == null) i.Anbieter = "";
+            string neu = Normal(InhaberAus(i.Notiz));
+            bool ge = false;
+            if (i.Inhaber != neu) { i.Inhaber = neu; ge = true; }
+            // Solange das Objekt nicht verkauft ist, ist der Inhaber der Anbieter. Nach dem Verkauf bleibt der Anbieter stehen.
+            if (i.Status != 2 && neu.Length > 0 && i.Anbieter != neu) { i.Anbieter = neu; ge = true; }
+            return ge;
+        }
+
+        /// <summary>Was auf dem Schild steht: Preis (zu verkaufen), RESERVIERT, oder VERKAUFT mit dem neuen Inhaber.</summary>
+        public static string SchildText(Immobilie i)
+        {
+            if (i == null) return "";
+            if (i.Status == 2)
+            {
+                string t = "VERKAUFT";
+                if (i.Inhaber.Length > 0 && !string.Equals(i.Inhaber, i.Anbieter, StringComparison.OrdinalIgnoreCase)) t += "\n" + i.Inhaber;
+                return t;
+            }
+            if (i.Status == 1) return "RESERVIERT";
+            return Dukes(i.Preis);
+        }
+
+        /// <summary>Schreibt den Text aufs Schild, wenn es geladen ist und sich der Text unterscheidet. Gibt true zurück, wenn das Schild jetzt stimmt.</summary>
+        public static bool SchildSchreiben(Immobilie i)
+        {
+            try
+            {
+                var gm = GameManager.Instance;
+                var welt = gm == null ? null : gm.World;
+                if (welt == null || i == null) return false;
+                var te = welt.GetTileEntity(0, new Vector3i(i.X, i.Y, i.Z)) as TileEntitySign;
+                if (te == null) return false;
+                string soll = SchildText(i);
+                var alt = te.GetAuthoredText();
+                if (alt != null && alt.Text == soll) return true;
+                te.SetText(soll, true, (PlatformUserIdentifierAbs)null);
+                return true;
+            }
+            catch (Exception e)
+            {
+                if (!schildFehler) { schildFehler = true; Log.Warning("[Figuren] Schildtext: " + e.Message); }
+                return false;
+            }
+        }
+        static bool schildFehler;
+
+        static FigurenStand geprueft;
+        static float naechsterTakt;
+
+        /// <summary>Alle paar Sekunden: neue Spielstände einmal auswerten, dann die Schildtexte der geladenen Schilder abgleichen.</summary>
+        public static void Takt()
+        {
+            var st = FigurenMod.Stand;
+            if (st == null) return;
+            if (UnityEngine.Time.time < naechsterTakt) return;
+            naechsterTakt = UnityEngine.Time.time + 6f;
+            if (!object.ReferenceEquals(geprueft, st))
+            {
+                geprueft = st;
+                bool ge = false;
+                foreach (var i in st.Immobilien.ToList()) if (Auswerten(i)) ge = true;
+                if (ge) FigurenMod.Speichern();
+            }
+            foreach (var i in st.Immobilien.ToList()) SchildSchreiben(i);
+        }
+
+        /// <summary>Alle Objekte, nach Nr sortiert (für die Anzeige).</summary>
+        public static List<Immobilie> Alle()
+        {
+            var l = Liste;
+            return l == null ? new List<Immobilie>() : l.OrderBy(i => i.Nr).ToList();
+        }
+
+        /// <summary>Kurze Zeile für Listen: Nr, Name, Stadt, Preis, Status.</summary>
+        public static string Zeile(Immobilie i)
+        {
+            string nm = i.Name.Length > 0 ? i.Name : ArtVon(i.Typ).Name;
+            if (nm.Length > 30) nm = nm.Substring(0, 30);
+            return "Nr. " + i.Nr + "   " + nm + "   (" + i.Stadt + ")   " + Dukes(i.Preis) + "   " + Stati[Math.Max(0, Math.Min(2, i.Status))];
+        }
+
+        /// <summary>Kurze Angebotsliste für den festen Dialog (Platzhalter {Immobilien}).</summary>
+        public static string KurzListe(string stadt)
+        {
+            var l = Liste;
+            stadt = stadt ?? "";
+            if (l == null) return "(Keine Daten.)";
+            var auswahl = l.Where(i => i.Status == 0 && (stadt.Length == 0 || string.Equals(i.Stadt, stadt, StringComparison.OrdinalIgnoreCase))).OrderBy(i => i.Nr).Take(8).ToList();
+            if (auswahl.Count == 0) return "Im Moment habe ich hier nichts im Angebot. Schau wieder vorbei, wenn neue Verkaufsschilder stehen.";
+            var sb = new StringBuilder();
+            foreach (var i in auswahl)
+                sb.Append("Objekt ").Append(i.Nr).Append(": ").Append(i.Name.Length > 0 ? i.Name : ArtVon(i.Typ).Name)
+                  .Append(", ").Append(Dukes(i.Preis)).Append(i.Gesaeubert ? ", bezugsfertig" : ", noch nicht gesäubert")
+                  .Append(", Lage ").Append(i.X).Append(" / ").Append(i.Z).Append("\n");
+            return sb.ToString().TrimEnd();
+        }
+
         /// <summary>Angebote einer Stadt als Text für das Modell (echte Spieldaten).</summary>
         public static string FuerKi(string stadt)
         {
@@ -110,6 +290,8 @@ namespace Figuren.Spiel
                   .Append(" | Zustand: ").Append(i.Gesaeubert ? "gesäubert, bezugsfertig" : "noch nicht gesäubert (Zombies), Säuberung ist eingerechnet")
                   .Append(" | Status: ").Append(Stati[Math.Max(0, Math.Min(2, i.Status))])
                   .Append(" | Lage: Koordinaten ").Append(i.X).Append(" / ").Append(i.Z);
+                if (i.Anbieter.Length > 0) sb.Append(" | Anbieter: ").Append(i.Anbieter);
+                if (i.Status == 2 && i.Inhaber.Length > 0 && !string.Equals(i.Inhaber, i.Anbieter, StringComparison.OrdinalIgnoreCase)) sb.Append(" | neuer Inhaber: ").Append(i.Inhaber);
                 if (i.Notiz.Length > 0) sb.Append(" | Beschreibung: ").Append(i.Notiz);
                 if (i.Status == 0)
                 {
@@ -123,8 +305,9 @@ namespace Figuren.Spiel
     }
 }
 
-/// <summary>Immobilien-Schild. Ohne Namespace: "Class=Immobilienschild, Figuren" wird als BlockImmobilienschild gesucht.</summary>
-public class BlockImmobilienschild : Block
+/// <summary>Immobilien-Schild. Ohne Namespace: "Class=Immobilienschild, Figuren" wird als BlockImmobilienschild gesucht.
+/// Baut auf dem Schild des Spiels (BlockPlayerSign) auf, damit es Text anzeigen kann: Preis, RESERVIERT oder VERKAUFT.</summary>
+public class BlockImmobilienschild : BlockPlayerSign
 {
     static readonly BlockActivationCommand[] Befehl = { new BlockActivationCommand("immo_open", "search", true, false) };
 
@@ -227,8 +410,8 @@ public class XUiC_FigImmo : XUiController
         btnZustand = GetChildById("btnImmoZustand") as XUiC_SimpleButton;
         btnStatus = GetChildById("btnImmoStatus") as XUiC_SimpleButton;
         FigHilfe.Knopf(this, "btnImmoZustand", (s, m) => { Uebernehmen(); var i = Objekt; if (i != null) { i.Gesaeubert = !i.Gesaeubert; } Neu(); });
-        FigHilfe.Knopf(this, "btnImmoStatus", (s, m) => { Uebernehmen(); var i = Objekt; if (i != null) { i.Status = (i.Status + 1) % 3; } Neu(); });
-        FigHilfe.Knopf(this, "btnImmoVorschlag", (s, m) => { Uebernehmen(); var i = Objekt; if (i != null) { i.Preis = Immo.Vorschlag(i); meldung = "Richtwert eingesetzt: " + Immo.Dukes(i.Preis); } Felder(); Neu(); });
+        FigHilfe.Knopf(this, "btnImmoStatus", (s, m) => { Uebernehmen(); var i = Objekt; if (i != null) { i.Status = (i.Status + 1) % 3; Immo.Auswerten(i); Immo.SchildSchreiben(i); FigurenMod.Speichern(); } Neu(); });
+        FigHilfe.Knopf(this, "btnImmoVorschlag", (s, m) => { Uebernehmen(); var i = Objekt; if (i != null) { i.Preis = Immo.Vorschlag(i); Immo.SchildSchreiben(i); meldung = "Richtwert eingesetzt: " + Immo.Dukes(i.Preis); } Felder(); Neu(); });
         FigHilfe.Knopf(this, "btnImmoSpeichern", (s, m) => Speichern());
         FigHilfe.Knopf(this, "btnImmoSchliessen", (s, m) => { Speichern(); xui.playerUI.windowManager.CloseIfOpen(Gruppe); });
     }
@@ -260,6 +443,7 @@ public class XUiC_FigImmo : XUiController
         if (i == null) return false;
         if (txtName != null) i.Name = (txtName.Text ?? "").Trim();
         if (txtNotiz != null) i.Notiz = (txtNotiz.Text ?? "").Trim();
+        Immo.Auswerten(i);
         if (txtPreis != null)
         {
             string t = (txtPreis.Text ?? "").Replace(".", "").Replace(",", "").Replace(" ", "").Replace("Dukes", "").Replace("Coins", "").Trim();
@@ -274,8 +458,13 @@ public class XUiC_FigImmo : XUiController
     {
         if (Uebernehmen())
         {
+            var o = Objekt;
+            Immo.Auswerten(o);
             FigurenMod.Speichern();
-            meldung = "Gespeichert. Banker und Bürgermeister in " + Objekt.Stadt + " kennen das Objekt jetzt.";
+            bool amSchild = Immo.SchildSchreiben(o);
+            meldung = "Gespeichert. Banker und Bürgermeister in " + o.Stadt + " kennen das Objekt jetzt."
+                      + (o.Inhaber.Length > 0 ? "\nInhaber erkannt: " + o.Inhaber + " (im Immobilien-Server sichtbar)." : "")
+                      + (amSchild ? "" : "\nSchildtext erscheint, sobald das Schild geladen ist.");
         }
         Felder();
         Neu();

@@ -32,6 +32,8 @@ namespace Figuren.Spiel
         [XmlAttribute] public int Geaendert;
         /// <summary>true = eigenständige Weltentwicklung (unabhängig vom Spieler).</summary>
         [XmlAttribute] public bool Hintergrund;
+        /// <summary>Wo das Ereignis bekannt ist (Städte, mit Komma getrennt). Leer = überall. Für Gerüchte und regionale Ereignisse.</summary>
+        [XmlAttribute] public string Orte = "";
         public string Titel = "";
         public string Beschreibung = "";
         public string Warum = "";
@@ -310,7 +312,7 @@ Vor den Szenarien höchstens ein kurzer Satz, danach nichts mehr. Die Prozentzah
             var a = laufend;
             laufend = null;
             if (string.IsNullOrEmpty(antwort)) return antwort ?? "";
-            string text = antwort;
+            string text = Aktionen(antwort);
             var neue = new List<Weltereignis>();
 
             // 1) Szenarien
@@ -406,6 +408,107 @@ Vor den Szenarien höchstens ein kurzer Satz, danach nichts mehr. Die Prozentzah
                 text += "\n\n(Ich konnte in der Antwort keine Szenarien im verabredeten Format erkennen, es wurde nichts gespeichert. Einfach nochmal auf Szenarien drücken.)";
             if (neue.Count > 0) Log.Out("[Figuren] Operator: " + neue.Count + " Szenarien gespeichert (#" + neue[0].Id + " bis #" + neue[neue.Count - 1].Id + ").");
             return text.Trim();
+        }
+
+        // ---------- Figuren-Markierungen des Operators ----------
+        static readonly Regex NeueFigurMuster = new Regex(@"\[\s*NEUE\s+FIGUR\s*:\s*([^\]]+)\]", RegexOptions.IgnoreCase);
+        static readonly Regex UmbenennenMuster = new Regex(@"\[\s*UMBENENNEN\s*:\s*([^\]]+?)\s*->\s*([^\]]+)\]", RegexOptions.IgnoreCase);
+        static readonly Regex MerkenMuster = new Regex(@"\[\s*MERKEN\s*:\s*([^\]|]+)\|\s*([^\]]+)\]", RegexOptions.IgnoreCase);
+
+        /// <summary>Führt die Figuren-Markierungen aus (neue Figur, umbenennen, merken) und entfernt sie aus dem Text.</summary>
+        static string Aktionen(string text)
+        {
+            var meldungen = new List<string>();
+            foreach (Match m in NeueFigurMuster.Matches(text))
+            {
+                try { meldungen.Add(FigurAnlegen(m.Groups[1].Value)); }
+                catch (Exception e) { meldungen.Add("Neue Figur nicht angelegt: " + e.Message); }
+            }
+            text = NeueFigurMuster.Replace(text, "");
+            foreach (Match m in UmbenennenMuster.Matches(text))
+            {
+                try { meldungen.Add(FigurUmbenennen(m.Groups[1].Value, m.Groups[2].Value)); }
+                catch (Exception e) { meldungen.Add("Umbenennen ging nicht: " + e.Message); }
+            }
+            text = UmbenennenMuster.Replace(text, "");
+            foreach (Match m in MerkenMuster.Matches(text))
+            {
+                try { meldungen.Add(Ki.Merken(m.Groups[1].Value.Trim(), m.Groups[2].Value.Trim())); }
+                catch (Exception e) { meldungen.Add("Merken ging nicht: " + e.Message); }
+            }
+            text = MerkenMuster.Replace(text, "").Trim();
+            if (meldungen.Count > 0)
+            {
+                text += "\n\n(Spiel: " + string.Join(" ", meldungen.ToArray()) + ")";
+                Log.Out("[Figuren] Operator-Aktionen: " + string.Join(" | ", meldungen.ToArray()));
+            }
+            return text;
+        }
+
+        static string FigurAnlegen(string roh)
+        {
+            var t = roh.Split('|').Select(w => w.Trim()).ToList();
+            string name = t.Count > 0 ? t[0] : "";
+            string titel = t.Count > 1 ? t[1] : "";
+            string stadt = t.Count > 2 ? t[2] : "";
+            string beschreibung = t.Count > 3 ? string.Join(" | ", t.Skip(3).ToArray()) : "";
+            if (name.Length == 0 || name.Length > 40 || name.IndexOfAny(new[] { '[', ']', '<', '>', '"', '/', '\\', ':', '|', '#' }) >= 0)
+                throw new Exception("ungültiger Name '" + name + "'");
+            if (string.Equals(name, Ki.ErzaehlerName, StringComparison.OrdinalIgnoreCase) || Rollen.Holen(name) != null
+                || Rollen.Liste.Any(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
+                throw new Exception("eine Figur namens " + name + " gibt es schon");
+            string datei = name.Replace("Ä", "Ae").Replace("Ö", "Oe").Replace("Ü", "Ue").Replace("ä", "ae").Replace("ö", "oe").Replace("ü", "ue").Replace("ß", "ss");
+            datei = Regex.Replace(datei, @"[^A-Za-z0-9_\- ]", "").Trim().Replace(' ', '_');
+            if (datei.Length == 0) datei = "Figur_" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            string pfad = Path.Combine(Rollen.Ordner, datei + ".txt");
+            if (File.Exists(pfad)) throw new Exception("die Datei Rollen/" + datei + ".txt gibt es schon");
+            string ort = stadt.Length > 0 ? " in " + stadt : "";
+            var sb = new StringBuilder();
+            sb.AppendLine("# Angelegt vom Operator am " + DateTime.Now.ToString("dd.MM.yyyy HH:mm") + ". Darf frei geändert werden.");
+            sb.AppendLine("Name: " + name);
+            sb.AppendLine("Titel: " + (titel.Length > 0 ? titel : "Bewohner") + ort);
+            sb.AppendLine("Art: Nebenrolle");
+            sb.AppendLine("Aussehen: Zivil");
+            sb.AppendLine();
+            sb.AppendLine("[start]");
+            sb.AppendLine("Hallo. Ich bin {Name}. Was kann ich für dich tun?");
+            sb.AppendLine("> Wie geht's dir? -> befinden");
+            sb.AppendLine("> Was machst du hier? -> arbeit");
+            sb.AppendLine("> Bis später. -> ende");
+            sb.AppendLine();
+            sb.AppendLine("[befinden]");
+            sb.AppendLine("Es geht. Man kommt durch, und das ist heutzutage schon viel.");
+            sb.AppendLine("> Zurück -> start");
+            sb.AppendLine();
+            sb.AppendLine("[arbeit]");
+            sb.AppendLine((titel.Length > 0 ? "Ich bin " + titel + ort + "." : "Ich halte mich mit dem über Wasser, was gerade anfällt.") + " Wenn du mehr über mich wissen willst, frag den Operator.");
+            sb.AppendLine("> Zurück -> start");
+            sb.AppendLine();
+            sb.AppendLine("[ki]");
+            sb.AppendLine("Wer: " + name + (titel.Length > 0 ? ", " + titel : "") + ort + ".");
+            if (beschreibung.Length > 0) sb.AppendLine(beschreibung);
+            File.WriteAllText(pfad, sb.ToString(), new UTF8Encoding(false));
+            string geladen = Rollen.Laden();
+            Log.Out("[Figuren] Operator hat neue Figur angelegt: " + pfad + " (" + geladen + ")");
+            return "Neue Figur " + name + " angelegt (Datei Rollen/" + datei + ".txt). Aufstellen: Figur einrichten und " + name + " wählen.";
+        }
+
+        static string FigurUmbenennen(string alt, string neu)
+        {
+            alt = (alt ?? "").Trim();
+            neu = (neu ?? "").Trim();
+            var st = FigurenMod.Stand;
+            var p = st == null ? null : st.Figuren.FirstOrDefault(w => string.Equals(w.Rolle, alt, StringComparison.OrdinalIgnoreCase));
+            if (p == null)
+            {
+                // auch "Banker in Berlin" o. ä.: erste aufgestellte Figur dieser Grundrolle in der genannten Stadt
+                var teile = alt.Split(new[] { " in " }, StringSplitOptions.None);
+                if (st != null && teile.Length == 2)
+                    p = st.Figuren.FirstOrDefault(w => w.Vorlage.Length > 0 && GleicheStadt(w.Stadt, teile[1].Trim())
+                        && (w.Vorlage.IndexOf(teile[0].Trim(), StringComparison.OrdinalIgnoreCase) >= 0 || teile[0].Trim().IndexOf(w.Vorlage, StringComparison.OrdinalIgnoreCase) >= 0));
+            }
+            if (p == null) throw new Exception("keine aufgestellte Figur '" + alt + "' gefunden");
+            return FigurenMod.NameSetzen(p, neu);
         }
 
         /// <summary>Ein Block "Titel: ... / Beschreibung: ..." wird zu einem Ereignis (Status Vorschlag).</summary>
@@ -529,10 +632,11 @@ Vor den Szenarien höchstens ein kurzer Satz, danach nichts mehr. Die Prozentzah
                 .ToList();
         }
 
-        /// <summary>Für alle anderen KI-Figuren: nur Tatsachen (aktive und abgeschlossene Ereignisse), nie Pläne.</summary>
-        public static string TatsachenFuerFiguren()
+        /// <summary>Für alle anderen KI-Figuren: nur Tatsachen (aktive und abgeschlossene Ereignisse), nie Pläne.
+        /// Hat ein Ereignis "Orte" (regional, z. B. ein Gerücht), erfahren es nur Figuren in diesen Städten.</summary>
+        public static string TatsachenFuerFiguren(string stadt = "")
         {
-            var t = Stand.Ereignisse.Where(w => IstTatsache(w)).OrderBy(w => w.Geaendert).ThenBy(w => w.Id).ToList();
+            var t = Stand.Ereignisse.Where(w => IstTatsache(w) && BekanntIn(w, stadt)).OrderBy(w => w.Geaendert).ThenBy(w => w.Id).ToList();
             if (t.Count == 0) return "";
             var sb = new StringBuilder();
             foreach (var e in t.Skip(Math.Max(0, t.Count - 8)))
@@ -541,52 +645,209 @@ Vor den Szenarien höchstens ein kurzer Satz, danach nichts mehr. Die Prozentzah
             return sb.ToString().Trim();
         }
 
-        /// <summary>Weltzustand direkt aus dem Spiel: Figuren und Rollen, Firmen, Banken, Regierungen, Personen.</summary>
-        public static string Weltzustand()
+        // ---------- Städte (mit Kurznamen wie BN oder Linz) ----------
+
+        static readonly string[][] StadtAliase =
         {
+            new[] { "Berlin", "BN" }, new[] { "LZ", "Linz" }, new[] { "WS", "West Sector", "Westsektor" }, new[] { "Springfield" }
+        };
+
+        static string[] Aliase(string stadt)
+        {
+            foreach (var a in StadtAliase)
+                if (a.Any(x => string.Equals(x, stadt, StringComparison.OrdinalIgnoreCase))) return a;
+            return new[] { stadt };
+        }
+
+        public static bool GleicheStadt(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            return Aliase(a).Any(x => string.Equals(x, b, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>Ist das Ereignis in dieser Stadt bekannt? Leere Orte = überall bekannt.</summary>
+        public static bool BekanntIn(Weltereignis e, string stadt)
+        {
+            if (string.IsNullOrEmpty(e.Orte)) return true;
+            if (string.IsNullOrEmpty(stadt)) return false;
+            foreach (var o in e.Orte.Split(','))
+                if (GleicheStadt(o.Trim(), stadt)) return true;
+            return false;
+        }
+
+        static bool WortImText(string wort, string text)
+        {
+            if (string.IsNullOrEmpty(wort) || string.IsNullOrEmpty(text)) return false;
+            return Regex.IsMatch(text, @"(?<![\wÄÖÜäöüß])" + Regex.Escape(wort) + @"(?![\wÄÖÜäöüß])", RegexOptions.IgnoreCase);
+        }
+
+        static bool StadtImText(string stadt, string text)
+        {
+            return Aliase(stadt).Any(x => WortImText(x, text));
+        }
+
+        /// <summary>Gehört eine Bank zu dieser Stadt? (Der Bankname beginnt ein Wort mit der Stadt, z. B. "Berliner Kapital Bank", "Hypo Linz".)</summary>
+        static bool BankInStadt(string bank, string stadt)
+        {
+            if (string.IsNullOrEmpty(bank)) return false;
+            return Aliase(stadt).Any(x => x.Length >= 2 && Regex.IsMatch(bank, @"(?<![\wÄÖÜäöüß])" + Regex.Escape(x), RegexOptions.IgnoreCase));
+        }
+
+        static readonly HashSet<string> Allerweltswoerter = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Group", "Gruppe", "Bank", "Firma", "GmbH", "Handel", "Regierung", "City", "Town", "West", "Ost", "Nord", "Süd", "Berliner", "Kapital", "Logistik",
+            "Transport", "Service", "Services", "Energie", "Bau", "Holding", "Werk", "Werke", "Industrie", "Electronics", "Telekom"
+        };
+
+        /// <summary>Kommt eine Firma im Text vor? Ganzer Name oder ein markantes erstes Wort (ab 4 Buchstaben, kein Allerweltswort).</summary>
+        static bool FirmaImText(string name, string text)
+        {
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(text)) return false;
+            if (WortImText(name.Trim(), text)) return true;
+            var erstes = name.Split(new[] { ' ', '-' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            return erstes != null && erstes.Length >= 4 && !Allerweltswoerter.Contains(erstes) && WortImText(erstes, text);
+        }
+
+        // ---------- Weltzustand für den Operator: nur das, was zur Frage gehört ----------
+
+        /// <summary>Was zur aktuellen Frage gehört (Städte, Figuren, Firmen) und ob es eine weltweite Frage ist.</summary>
+        class Fokus
+        {
+            public bool Breit, Politik, Wirtschaft;
+            public readonly HashSet<string> Staedte = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public readonly HashSet<string> Figuren = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public readonly HashSet<string> Firmen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public string Beschreibung()
+            {
+                if (Breit) return "die ganze Welt";
+                var teile = new List<string>();
+                if (Staedte.Count > 0) teile.Add("Städte " + string.Join(", ", Staedte.ToArray()));
+                if (Figuren.Count > 0) teile.Add("Figuren " + string.Join(", ", Figuren.Take(8).ToArray()));
+                if (Firmen.Count > 0) teile.Add("Firmen " + string.Join(", ", Firmen.Take(8).ToArray()));
+                if (Politik) teile.Add("Politik");
+                if (Wirtschaft) teile.Add("Wirtschaft");
+                return string.Join("; ", teile.ToArray());
+            }
+        }
+
+        public static int LetzteKontextZeichen;
+        public static string LetzterFokus = "";
+
+        /// <summary>Weltzustand direkt aus dem Spiel, passend zur Frage ausgewählt.
+        /// frage: die aktuelle Nachricht (entscheidet auch, ob es um die ganze Welt geht); verlauf: die letzten Nachrichten (für Bezüge wie "er" oder "die Firma");
+        /// aufgabe: Szenarien, Weltentwicklung, Folgen oder Plan. Weltweite Fragen und Simulationen ohne Thema bekommen den breiten Überblick.
+        /// Lieber etwas mehr: Städte bringen ihre Figuren und Firmen mit, Figuren ihre Firma, Firmen ihren Besitzer; dazu immer eine kurze Liste aller Figuren und Firmen.</summary>
+        public static string Weltzustand(string frage, string verlauf, bool aufgabe)
+        {
+            frage = frage ?? "";
+            string text = frage + "\n" + (verlauf ?? "");
+            // Ereignisse mit Nummer (#12) bringen Titel, Beteiligte und Orte mit
+            foreach (Match mt in Regex.Matches(text, @"#(\d+)"))
+            {
+                int id;
+                if (!int.TryParse(mt.Groups[1].Value, out id)) continue;
+                var ev = Holen(id);
+                if (ev != null) text += "\n" + ev.Titel + " " + ev.Beteiligte + " " + ev.Beschreibung + " " + ev.Orte;
+            }
+
             var sb = new StringBuilder();
             sb.Append("Heute ist Spieltag ").Append(Heute()).AppendLine(".");
+            object st = WirtschaftBruecke.StandHolen();
+            var banken = Reihe(Wert(st, "Banken"));
+            var firmen = Reihe(Wert(st, "Unternehmen"));
+            var parteien = Reihe(Wert(st, "Parteien"));
+            List<Rolle> leute;
+            try { leute = Rollen.Personen().Where(r => r.IstKi).OrderByDescending(r => r.Rang).ThenBy(r => r.Name).ToList(); }
+            catch (Exception) { leute = new List<Rolle>(); }
+
+            // 1) Fokus bestimmen
+            var f = new Fokus();
             try
             {
-                var leute = Rollen.Personen().Where(r => r.IstKi).OrderByDescending(r => r.Rang).ThenBy(r => r.Name).ToList();
-                var feste = Rollen.Personen().Where(r => !r.IstKi && !string.IsNullOrEmpty(r.VorlageName))
-                    .GroupBy(r => r.VorlageName + (string.IsNullOrEmpty(r.Stadt) ? "" : " in " + r.Stadt))
-                    .Select(g => g.Count() + " " + g.Key).ToList();
+                foreach (var s in Rollen.Staedte) if (StadtImText(s, text)) f.Staedte.Add(s);
+                foreach (var ro in leute)
+                    if (Rollen.NameKommtVor(ro.Name, text) || (!string.IsNullOrEmpty(ro.FirmaName) && FirmaImText(ro.FirmaName, text))) f.Figuren.Add(ro.Name);
+                foreach (var u in firmen)
+                {
+                    string n = Txt(u, "Name");
+                    if (n.Length > 0 && FirmaImText(n, text)) f.Firmen.Add(n);
+                }
+                // Figuren bringen ihre Firma mit, Firmen ihren Besitzer (wenn er eine Figur ist)
+                foreach (var ro in leute.Where(x => f.Figuren.Contains(x.Name) && !string.IsNullOrEmpty(x.FirmaName))) f.Firmen.Add(ro.FirmaName);
+                foreach (var u in firmen.Where(x => f.Firmen.Contains(Txt(x, "Name"))))
+                {
+                    string besitzer = Txt(u, "Besitzer");
+                    foreach (var ro in leute.Where(x => Rollen.NameKommtVor(x.Name, besitzer))) f.Figuren.Add(ro.Name);
+                }
+                f.Politik = Regex.IsMatch(frage, @"Regierung|Politik|Bürgermeister|Buergermeister|Wahl|Steuer|Gesetz|Macht|Fraktion|Krieg|Konflikt|Gebiet|Einfluss", RegexOptions.IgnoreCase);
+                f.Wirtschaft = Regex.IsMatch(frage, @"Firma|Firmen|Unternehm|Lieferant|Kunde|Vertrag|Verträge|Mitarbeiter|Personal|Projekt|Lager|Produkt|Umsatz|Wirtschaft|Markt|Konkurrenz|Bank|Kredit|Preis|Handel|Geschäft", RegexOptions.IgnoreCase);
+                f.Breit = (f.Staedte.Count == 0 && f.Figuren.Count == 0 && f.Firmen.Count == 0)
+                          || Regex.IsMatch(frage, @"(?<![\wÄÖÜäöüß])(Welt|weltweit|überall|ueberall|insgesamt|gesamte|alle Städte|alle Staedte)(?![\wÄÖÜäöüß])", RegexOptions.IgnoreCase);
+            }
+            catch (Exception e) { f.Breit = true; Log.Warning("[Figuren] Operator-Fokus: " + e.Message); }
+            sb.Append("Schwerpunkt dieser Anfrage: ").Append(f.Beschreibung()).AppendLine(". Unten stehen die dafür wichtigen Daten ausführlich, alles andere nur als kurze Liste. Fehlt dir etwas, frag nach oder sag es, statt etwas zu erfinden.");
+
+            // 2) Figuren
+            try
+            {
                 if (leute.Count > 0)
                 {
-                    sb.AppendLine("Figuren und Rollen in der Welt:");
-                    int n = 0;
-                    foreach (var ro in leute)
+                    sb.Append("Alle KI-Figuren (Name - Rolle): ").AppendLine(string.Join("; ", leute.Take(60).Select(x => x.Name + " - " + KurzTitel(x)).ToArray()) + (leute.Count > 60 ? "; ..." : ""));
+                    var details = f.Breit
+                        ? leute.Take(12).ToList()
+                        : leute.Where(x => f.Figuren.Contains(x.Name) || f.Staedte.Any(s => GleicheStadt(s, x.Stadt))).Take(20).ToList();
+                    if (details.Count > 0)
                     {
-                        if (++n > 40) { sb.AppendLine("- ... und " + (leute.Count - 40) + " weitere Figuren"); break; }
-                        sb.Append("- ").Append(ro.Name);
-                        if (ro.Titel.Length > 0) sb.Append(", ").Append(ro.Titel);
-                        if (!string.IsNullOrEmpty(ro.Stadt) && ro.Titel.IndexOf(ro.Stadt, StringComparison.OrdinalIgnoreCase) < 0) sb.Append(" (").Append(ro.Stadt).Append(")");
-                        if (!ro.Vorlage && string.IsNullOrEmpty(ro.VorlageName)) sb.Append(" [").Append(ro.Art).Append("]");
-                        if (ro.FirmaFelder || !string.IsNullOrEmpty(ro.FirmaName))
+                        sb.AppendLine(f.Breit ? "Wichtigste Figuren im Detail:" : "Beteiligte Figuren im Detail:");
+                        foreach (var ro in details)
                         {
-                            string vn = ro.VorlageName;
-                            var vorlage = Rollen.Liste.FirstOrDefault(v => v.Vorlage && string.Equals(v.Name, vn, StringComparison.OrdinalIgnoreCase));
-                            sb.Append(" [Firma: ").Append(string.IsNullOrEmpty(ro.FirmaName) ? "Name noch offen" : ro.FirmaName)
-                              .Append(", Branche ").Append(Rollen.BrancheText(vorlage, ro.Branche))
-                              .Append(string.IsNullOrEmpty(ro.Groesse) ? "" : ", Größe " + Rollen.GroessenAnzeige[Rollen.GroesseIndex(ro.Groesse)]).Append("]");
+                            sb.Append("- ").Append(ro.Name);
+                            if (ro.Titel.Length > 0) sb.Append(", ").Append(ro.Titel);
+                            if (!string.IsNullOrEmpty(ro.Stadt) && ro.Titel.IndexOf(ro.Stadt, StringComparison.OrdinalIgnoreCase) < 0) sb.Append(" (").Append(ro.Stadt).Append(")");
+                            if (!ro.Vorlage && string.IsNullOrEmpty(ro.VorlageName)) sb.Append(" [").Append(ro.Art).Append("]");
+                            if (ro.FirmaFelder || !string.IsNullOrEmpty(ro.FirmaName))
+                            {
+                                string vn = ro.VorlageName;
+                                var vorlage = Rollen.Liste.FirstOrDefault(v => v.Vorlage && string.Equals(v.Name, vn, StringComparison.OrdinalIgnoreCase));
+                                sb.Append(" [Firma: ").Append(string.IsNullOrEmpty(ro.FirmaName) ? "Name noch offen" : ro.FirmaName)
+                                  .Append(", Branche ").Append(Rollen.BrancheText(vorlage, ro.Branche))
+                                  .Append(string.IsNullOrEmpty(ro.Groesse) ? "" : ", Größe " + Rollen.GroessenAnzeige[Rollen.GroesseIndex(ro.Groesse)]).Append("]");
+                            }
+                            sb.AppendLine();
+                            if (ro.Beziehungen != null)
+                                foreach (var bz in ro.Beziehungen.Take(6)) sb.Append("  Beziehung: ").AppendLine(bz.Trim());
                         }
-                        sb.AppendLine();
                     }
-                }
-                if (feste.Count > 0) sb.Append("Dazu feste Figuren ohne KI: ").AppendLine(string.Join(", ", feste.ToArray()) + ".");
-                // Was die Figuren mit dem Spieler erlebt haben (Kurzfassung ihres Gedächtnisses)
-                var mit = leute.Where(r => r.IstKi).Select(r => new { r.Name, G = Ki.GedaechtnisVon(r.Name) }).Where(x => !string.IsNullOrEmpty(x.G)).Take(10).ToList();
-                if (mit.Count > 0)
-                {
-                    sb.AppendLine("Aus den Erinnerungen der Figuren an den Spieler (deren Sicht, keine gesicherten Weltfakten):");
-                    foreach (var xm in mit) sb.Append("- ").Append(xm.Name).Append(": ").AppendLine(Kurz(xm.G, 260));
+                    var feste = Rollen.Personen().Where(x => !x.IstKi && !string.IsNullOrEmpty(x.VorlageName))
+                        .GroupBy(x => x.VorlageName + (string.IsNullOrEmpty(x.Stadt) ? "" : " in " + x.Stadt))
+                        .Select(g => g.Count() + " " + g.Key).ToList();
+                    if (feste.Count > 0) sb.Append("Dazu feste Figuren ohne KI: ").AppendLine(string.Join(", ", feste.ToArray()) + ".");
+                    // Erinnerungen der Figuren an den Spieler: nur beteiligte (bzw. bei weltweiten Fragen die wichtigsten 5)
+                    var mitG = (f.Breit ? leute.Take(12) : details.AsEnumerable())
+                        .Select(x => new { x.Name, G = Ki.GedaechtnisVon(x.Name) }).Where(x => !string.IsNullOrEmpty(x.G)).Take(f.Breit ? 5 : 8).ToList();
+                    if (mitG.Count > 0)
+                    {
+                        sb.AppendLine("Aus den Erinnerungen dieser Figuren an den Spieler (deren Sicht, keine gesicherten Weltfakten):");
+                        foreach (var xm in mitG) sb.Append("- ").Append(xm.Name).Append(": ").AppendLine(Kurz(xm.G, 260));
+                    }
                 }
             }
             catch (Exception e) { Log.Warning("[Figuren] Operator-Weltzustand (Figuren): " + e.Message); }
-            string wi = Wirtschaftslage();
+
+            // 3) Wirtschaft
+            string wi = Wirtschaftslage(f, banken, firmen, parteien);
             if (wi.Length > 0) sb.AppendLine(wi);
-            return sb.ToString().Trim();
+            string ergebnis = sb.ToString().Trim();
+            LetzteKontextZeichen = ergebnis.Length;
+            LetzterFokus = f.Beschreibung();
+            Log.Out("[Figuren] Operator-Kontext: Schwerpunkt " + LetzterFokus + ", Weltzustand " + ergebnis.Length + " Zeichen.");
+            return ergebnis;
+        }
+
+        static string KurzTitel(Rolle r)
+        {
+            string t = string.IsNullOrEmpty(r.VorlageName) ? (r.Titel.Length > 0 ? r.Titel : r.Art) : r.VorlageName + (string.IsNullOrEmpty(r.Stadt) ? "" : ", " + r.Stadt);
+            return Kurz(t, 50);
         }
 
         // ---------- Wirtschaft-Mod (per Reflection, ohne feste Abhängigkeit) ----------
@@ -620,16 +881,11 @@ Vor den Szenarien höchstens ein kurzer Satz, danach nichts mehr. Die Prozentzah
 
         static string Betrag(decimal d) { return Math.Round(d).ToString("N0", CultureInfo.InvariantCulture).Replace(",", ".") + " Coins"; }
 
-        static string Wirtschaftslage()
+        static string Wirtschaftslage(Fokus fk, List<object> banken, List<object> firmen, List<object> parteien)
         {
-            object st = WirtschaftBruecke.StandHolen();
-            if (st == null) return "";
             var sb = new StringBuilder();
             try
             {
-                var banken = Reihe(Wert(st, "Banken"));
-                var firmen = Reihe(Wert(st, "Unternehmen"));
-                var parteien = Reihe(Wert(st, "Parteien"));
                 if (banken.Count > 0)
                 {
                     sb.AppendLine("Banken (je Stadt) und ihre Regierungen (Wirtschaft-Mod):");
@@ -637,18 +893,28 @@ Vor den Szenarien höchstens ein kurzer Satz, danach nichts mehr. Die Prozentzah
                     {
                         string regName = Txt(bk, "Regierung");
                         string bankName = Txt(bk, "Name");
-                        int fz = firmen.Count(f => string.Equals(Txt(f, "Bank"), bankName, StringComparison.OrdinalIgnoreCase));
+                        int fz = firmen.Count(x => string.Equals(Txt(x, "Bank"), bankName, StringComparison.OrdinalIgnoreCase));
                         sb.Append("- ").Append(bankName).Append(", Regierung: ").Append(regName.Length > 0 ? regName : "keine").Append(", ").Append(fz).AppendLine(" Firmen");
                     }
                 }
-                if (firmen.Count > 0)
+                var sortiert = firmen.OrderByDescending(x => Zahl(x, "UmsatzMonat")).ToList();
+                // Firmen im Detail: genannte Firmen, Firmen der genannten Städte; bei weltweiten oder allgemeinen Wirtschaftsfragen die umsatzstärksten
+                var detail = new List<object>();
+                foreach (var u in sortiert)
                 {
-                    sb.AppendLine("Firmen (Bank, Branche, Besitzer, Umsatz pro Monat, Mitarbeiter, Guthaben):");
-                    var sortiert = firmen.OrderByDescending(f => Zahl(f, "UmsatzMonat")).ToList();
-                    int n = 0;
-                    foreach (var fi in sortiert)
+                    string n = Txt(u, "Name"), bank = Txt(u, "Bank");
+                    if (fk.Firmen.Contains(n) || fk.Staedte.Any(s => BankInStadt(bank, s))) detail.Add(u);
+                }
+                // Stadt ohne erkennbare Bank (Name passt nicht): lieber die größten Firmen mitgeben als gar keine
+                bool stadtOhneBank = fk.Staedte.Any(s => !banken.Any(b => BankInStadt(Txt(b, "Name"), s)));
+                if (fk.Breit || (fk.Wirtschaft && detail.Count == 0) || stadtOhneBank)
+                    foreach (var u in sortiert.Take(fk.Breit ? 15 : 10)) if (!detail.Contains(u)) detail.Add(u);
+                if (detail.Count > 25) detail = detail.Take(25).ToList();
+                if (detail.Count > 0)
+                {
+                    sb.AppendLine("Firmen im Detail (Bank, Branche, Besitzer, Umsatz pro Monat, Mitarbeiter, Guthaben):");
+                    foreach (var fi in detail)
                     {
-                        if (++n > 40) { sb.AppendLine("- ... und " + (sortiert.Count - 40) + " kleinere Firmen"); break; }
                         var laeuft = Wert(fi, "Laeuft");
                         sb.Append("- ").Append(Txt(fi, "Name")).Append(" (").Append(Txt(fi, "Bank")).Append(", ").Append(Txt(fi, "Branche"))
                           .Append(", Besitzer ").Append(Txt(fi, "Besitzer").Length > 0 ? Txt(fi, "Besitzer") : "-")
@@ -656,19 +922,58 @@ Vor den Szenarien höchstens ein kurzer Satz, danach nichts mehr. Die Prozentzah
                           .Append(laeuft is bool && !(bool)laeuft ? ", ruht" : "").AppendLine(")");
                     }
                 }
+                var rest = sortiert.Where(x => !detail.Contains(x)).ToList();
+                if (rest.Count > 0)
+                    sb.Append("Weitere Firmen (nur Name und Bank): ").AppendLine(string.Join("; ", rest.Take(50).Select(x => Txt(x, "Name") + " (" + Txt(x, "Bank") + ")").ToArray()) + (rest.Count > 50 ? "; ... und " + (rest.Count - 50) + " weitere" : ""));
+
                 if (parteien.Count > 0)
                 {
-                    var reg = new HashSet<string>(banken.Select(b => Txt(b, "Regierung")), StringComparer.OrdinalIgnoreCase);
-                    var pers = parteien.Where(p => !reg.Contains(Txt(p, "Name"))).OrderByDescending(p => Zahl(p, "Konto")).Take(20).ToList();
-                    if (pers.Count > 0)
-                        sb.Append("Personen mit Konto: ").AppendLine(string.Join("; ", pers.Select(p => Txt(p, "Name") + " " + Betrag(Zahl(p, "Konto"))).ToArray()));
+                    var reg = new HashSet<string>(banken.Select(x => Txt(x, "Regierung")), StringComparer.OrdinalIgnoreCase);
+                    var pers = parteien.Where(x => !reg.Contains(Txt(x, "Name"))).OrderByDescending(x => Zahl(x, "Konto")).ToList();
+                    var zeigen = fk.Breit || fk.Wirtschaft ? pers.Take(15).ToList()
+                        : pers.Where(x => fk.Figuren.Any(n => Rollen.NameKommtVor(Txt(x, "Name"), n) || Rollen.NameKommtVor(n, Txt(x, "Name")))).Take(10).ToList();
+                    if (zeigen.Count > 0)
+                        sb.Append("Personen mit Konto: ").AppendLine(string.Join("; ", zeigen.Select(x => Txt(x, "Name") + " " + Betrag(Zahl(x, "Konto"))).ToArray()));
+                }
+
+                // Erweiterte Unternehmensverwaltung (Personal, Lieferanten, Verträge, Lager, Lieferungen, Projekte): nur für die Firmen im Detail
+                if (detail.Count > 0)
+                {
+                    var namen = new HashSet<string>(detail.Select(x => Txt(x, "Name")), StringComparer.OrdinalIgnoreCase);
+                    string abm = AbmAuswahl(WirtschaftBruecke.AbmBericht(""), namen, fk.Breit ? 10 : 25);
+                    if (abm.Length > 0) sb.AppendLine(abm);
                 }
             }
             catch (Exception e) { Log.Warning("[Figuren] Operator-Weltzustand (Wirtschaft): " + e.Message); }
-            // Erweiterte Unternehmensverwaltung (Personal, Lieferanten, Verträge, Lager, Lieferungen, Projekte) mit Regeln
-            string abm = WirtschaftBruecke.AbmBericht("");
-            if (abm.Length > 0) sb.AppendLine(abm);
             return sb.ToString().Trim();
+        }
+
+        /// <summary>Aus dem ABM-Bericht der Wirtschaft-Mod nur die Blöcke der gewünschten Firmen (Kopfzeile und Regeln bleiben).
+        /// Erkennt das Format nicht, kommt der ganze Bericht (lieber zu viel als zu wenig).</summary>
+        static string AbmAuswahl(string abm, HashSet<string> firmen, int max)
+        {
+            if (string.IsNullOrEmpty(abm)) return "";
+            var zeilen = abm.Replace("\r", "").Split('\n');
+            var sb = new StringBuilder();
+            bool behalten = false, regeln = false, erkannt = false;
+            int bloecke = 0;
+            for (int i = 0; i < zeilen.Length; i++)
+            {
+                string z = zeilen[i];
+                if (i == 0) { sb.AppendLine(z); continue; }
+                if (regeln || z.StartsWith("REGELN ZU")) { regeln = true; sb.AppendLine(z); continue; }
+                if (z.StartsWith("- "))
+                {
+                    int k = z.IndexOf(" (");
+                    string name = k > 2 ? z.Substring(2, k - 2).Trim() : "";
+                    if (name.Length > 0) erkannt = true;
+                    behalten = name.Length > 0 && firmen.Contains(name) && bloecke < max;
+                    if (behalten) bloecke++;
+                }
+                if (behalten) sb.AppendLine(z);
+            }
+            if (!erkannt) return abm;
+            return bloecke == 0 ? "" : sb.ToString().Trim();
         }
 
         // ---------- Anzeige im Fenster "Ereignisse" ----------
@@ -739,6 +1044,7 @@ Vor den Szenarien höchstens ein kurzer Satz, danach nichts mehr. Die Prozentzah
             if (e.Art.Length > 0) sb.Append("  Art: ").Append(Sicher(e.Art));
             if (e.Hintergrund) sb.Append("  (Weltentwicklung)");
             sb.AppendLine();
+            if (!string.IsNullOrEmpty(e.Orte)) sb.Append("Bekannt nur in: ").AppendLine(Sicher(e.Orte));
             if (e.Kette.Length > 0) sb.Append("Kette: ").Append(Sicher(e.Kette)).Append(e.Vorgaenger > 0 ? ", folgt aus #" + e.Vorgaenger : "").AppendLine();
             Feld(sb, "", e.Beschreibung, 300);
             Feld(sb, "Warum: ", e.Warum, 180);
@@ -780,6 +1086,7 @@ Vor den Szenarien höchstens ein kurzer Satz, danach nichts mehr. Die Prozentzah
             "/freigeben 12   /aktiv 12   /spaeter 12   /abbruch 12\n" +
             "/fertig 12 Ergebnis   Ereignis 12 ist eingetreten (wird Geschichte)\n" +
             "/info 12   Details     /wunsch Text   /wunschweg 3\n" +
+            "/orte 12 Springfield, LZ   Ereignis nur dort bekannt (Gerücht); /orte 12 = überall\n" +
             "/merke Text   fester Weltfakt     /vergiss 2   Fakt löschen\n" +
             "Im Fenster Ereignisse geht das auch mit Knöpfen. Text, den du dort eintippst, bespricht das gewählte Ereignis mit dem Operator.";
 
@@ -816,6 +1123,15 @@ Vor den Szenarien höchstens ein kurzer Satz, danach nichts mehr. Die Prozentzah
                 case "/vorschlag": meldung = StatusSetzen(id, Vorschlag); return true;
                 case "/info":
                     { var e = Holen(id); meldung = e == null ? "Nummer fehlt oder stimmt nicht. Beispiel: /info 12" : Details(e); return true; }
+                case "/orte": case "/bekannt":
+                    {
+                        var e = Holen(id);
+                        if (e == null) { meldung = "Nummer fehlt oder stimmt nicht. Beispiel: /orte 12 Springfield, LZ  (ohne Städte = überall bekannt)"; return true; }
+                        e.Orte = Regex.Replace(nachId, @"\s*,\s*", ", ").Trim().Trim(',').Trim();
+                        e.Verlauf.Add("Tag " + Heute() + ": bekannt in " + (e.Orte.Length > 0 ? e.Orte : "allen Städten"));
+                        meldung = "#" + id + " ist jetzt " + (e.Orte.Length > 0 ? "nur in " + e.Orte + " bekannt (die Figuren dort erfahren es, sobald es Aktiv oder Abgeschlossen ist)." : "überall bekannt.");
+                        return true;
+                    }
                 case "/wunsch": meldung = WunschAnlegen(rest); return true;
                 case "/wunschweg": case "/wunschloeschen": meldung = WunschLoeschen(rest); return true;
             }

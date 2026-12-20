@@ -247,3 +247,30 @@ Der Operator im Leitungsfenster (Taste Pos1, ganz vorne in der Liste) ist jetzt 
 **Gespeichert** wird alles im Spielstand in `Figuren_Weltereignisse.xml` (mit .bak). "Gespräch neu beginnen" löscht die Ereignisse nicht.
 
 **LM Studio:** Der Operator bekommt viel Weltwissen mit. In LM Studio die Kontextlänge auf mindestens 16384 stellen. Für den Operator wartet das Spiel bis zu 5 Minuten auf die Antwort.
+
+## Neu in 0.20.0: Schneller und sparsamer (gleiche Figuren, gleiches Gedächtnis)
+- **Warteschlange:** Es geht immer nur eine KI-Anfrage gleichzeitig an LM Studio (KI.txt `Gleichzeitig: 1`). Weitere warten, nichts geht verloren. Gespräche haben Vorrang, das Zusammenfassen von Erinnerungen wartet, bis gerade niemand redet.
+- **Operator bekommt nur, was zur Frage passt:** Fragst du nach einer Stadt, Firma oder Figur, bekommt er diese ausführlich (samt Figuren und Firmen der Stadt, Besitzer, erweiterter Firmendaten), alles andere nur als kurze Namensliste. Bei Szenarien ohne Thema, Welt entwickeln oder Fragen zur ganzen Welt gibt es den breiten Überblick. Er kennt weiterhin die ganze Welt.
+- **Operator-Verlauf:** Er behält die letzten 6 Nachrichten wörtlich (seine Antworten sind lang), der Rest wird wie bisher ins Gedächtnis verdichtet. Bei allen Figuren werden sehr lange ältere Nachrichten im Verlauf nur gekürzt mitgeschickt (gespeichert bleibt alles).
+- **Weltfakten vor dem Rollenprofil:** Der gemeinsame Anfang ist für alle Figuren gleich, LM Studio muss ihn beim Wechsel zwischen Figuren nicht jedes Mal neu lesen.
+- **Messwerte im Spiel-Log:** Jede Anfrage schreibt `[Figuren] KI-Anfrage ...` (Größe in Zeichen und ungefähr Token) und `[Figuren] KI-Antwort ...` (Dauer und Wartezeit). Der Operator schreibt zusätzlich `Operator-Kontext: Schwerpunkt ...`.
+- **Beziehungen (vorbereitet):** In Rollendateien Zeilen wie `Beziehung: David = enger Freund, vertraut ihm` (siehe Rollen/_ANLEITUNG.txt). Die KI bekommt sie nur, wenn die Person im Gespräch vorkommt.
+- **Gerüchte (vorbereitet):** Beim Operator `/orte 12 Springfield, LZ`: Ereignis 12 ist nur in diesen Städten bekannt. Die Figuren dort erfahren es (sobald es Aktiv oder Abgeschlossen ist), andere nicht. `/orte 12` = wieder überall bekannt.
+- Rückweg: Der Stand vor dieser Änderung liegt in `Sicherung_vor_Optimierung` (siehe LIESMICH.txt dort).
+
+**Empfohlene Einstellungen in LM Studio** (Modell gemma-4-26B-A4B-it-QAT, beim Laden unter den erweiterten Einstellungen; mit "Als Standard speichern" für dieses Modell merken):
+- **Force Model Expert Weights onto CPU: an** (die großen Expertenteile kommen in den Arbeitsspeicher, auf der Grafikkarte bleibt nur der kleine, ständig gebrauchte Teil).
+- **GPU Offload: ganz nach rechts (alle Schichten)**.
+- **Max Concurrent Predictions (gleichzeitige Anfragen): 2** statt 4.
+- **Context Length: 16384** lassen.
+- **Bildteil weglassen:** die Datei `mmproj-gemma-4-26B-A4B-it-QAT-BF16.gguf` aus `C:\Users\Franz\.lmstudio\models\lmstudio-community\gemma-4-26B-A4B-it-QAT-GGUF` in einen Ordner außerhalb von `models` verschieben (zum Beispiel `C:\Users\Franz\.lmstudio\Sicherung_Bildteil`). Nicht löschen. Zurück: wieder hineinschieben.
+- Beim Spielen nur dieses eine Modell geladen haben (nicht zusätzlich Qwen3-Coder) und Ollama beenden.
+
+**Im Spiel (7 Days to Die), wenn es noch eng ist:** Texturqualität auf Halb, Sichtweite 5, Dynamic Mesh Distance kleiner.
+
+## Neu in 0.21.0: Schild zeigt Preis / VERKAUFT, Inhaber automatisch, Immobilien-Server
+- **Schildtext:** Das Immobilien-Schild zeigt jetzt von außen den **Preis** (zu verkaufen), **RESERVIERT** oder **VERKAUFT** (bei neuem Inhaber zusätzlich dessen Name). Der Text wird beim Speichern, beim Status-Wechsel und alle paar Sekunden für geladene Schilder abgeglichen. Schon aufgestellte Schilder bekommen den Text von selbst.
+- **Inhaber automatisch:** In der Beschreibung `Inhaber: BN Invest AG` schreiben (auch `Eigentümer:` oder `Besitzer:`). Der Name wird beim Speichern erkannt, mit den Firmen der Wirtschaft-Mod abgeglichen (gleiche Schreibweise) und das Objekt dieser Firma zugeordnet. Beim Öffnen des Schilds steht darunter "Inhaber erkannt: ...".
+- **Anbieter und Käufer:** Solange das Objekt nicht verkauft ist, ist der Inhaber der **Anbieter** (die Firma, der das Objekt gehört). Nach dem Verkauf bleibt der Anbieter gemerkt. Reihenfolge beim Verkauf: erst **Status auf verkauft** stellen, dann (wenn du willst) in der Beschreibung den Käufer als Inhaber eintragen. Dann steht auf dem Schild VERKAUFT und darunter der Käufer.
+- **Immobilien-Server:** Neuer Block (Kreativmenü, Suche "Server", blauer Serverschrank). Aufstellen, E drücken. Oben **Ansicht** wählen: Alle Objekte, Stadt, Firma oder "Ohne Inhaber". Zwei Reiter: **Im Besitz / im Verkauf** und **Verkauft / ehemalig**, jeweils mit Anzahl und Gesamtwert. Objekt anklicken zeigt Einzelheiten; der Knopf unten setzt es auf verkauft (wandert in den zweiten Reiter) oder wieder aktiv.
+- Die Zuordnung ist reine Anzeige: die Wirtschaft-Mod (Konten, Steuern, Immobilienwert der Firma) wird nicht verändert.

@@ -12,6 +12,9 @@
 	<window_group name="figImmo" defaultSelected="content">
 		<window name="figImmoFenster" />
 	</window_group>
+	<window_group name="figImmoListe" defaultSelected="content">
+		<window name="figImmoListeFenster" />
+	</window_group>
 	<window_group name="figLeitung" defaultSelected="content">
 		<window name="figLeitungFenster" />
 	</window_group>

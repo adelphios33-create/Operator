@@ -284,10 +284,47 @@ public class FigurKoerper : MonoBehaviour
                 if (c == null || c is CharacterController) continue;
                 foreach (var cc in ccs) if (cc != null) Physics.IgnoreCollision(cc, c, true);
             }
+            Gegenseitig();
             Log.Out("[Figuren] Trefferzonen #" + (Figur != null ? Figur.entityId : -1) + ": vom Modell " + ZonenDa + ", neu angelegt " + ZonenNeu);
         }
         catch (Exception e) { Log.Warning("[Figuren] Trefferzonen: " + e.Message); }
     }
+
+    // ---------- Figuren steigen nicht aufeinander ----------
+    /// <summary>Die Stand-Kollision einer Figur darf die Körper anderer Figuren nicht berühren: sonst stellt sich die Figur
+    /// beim Vorbeigehen auf die andere (Stufen-Hochsteigen) und wird nach oben gedrückt - das sah aus wie Fliegen.</summary>
+    static readonly List<FigurKoerper> alle = new List<FigurKoerper>();
+
+    static List<Collider> Koerperteile(FigurKoerper k)
+    {
+        var l = new List<Collider>();
+        foreach (var c in k.GetComponentsInChildren<Collider>(true)) if (c != null && !(c is CharacterController)) l.Add(c);
+        return l;
+    }
+
+    void Gegenseitig()
+    {
+        try
+        {
+            alle.RemoveAll(x => x == null);
+            var meineCC = GetComponentsInChildren<CharacterController>(true);
+            var meine = Koerperteile(this);
+            int paare = 0;
+            foreach (var o in alle)
+            {
+                if (o == null || o == this) continue;
+                var ihreCC = o.GetComponentsInChildren<CharacterController>(true);
+                var ihre = Koerperteile(o);
+                foreach (var cc in meineCC) { if (cc == null) continue; foreach (var c in ihre) { Physics.IgnoreCollision(cc, c, true); paare++; } foreach (var c2 in ihreCC) if (c2 != null) Physics.IgnoreCollision(cc, c2, true); }
+                foreach (var cc in ihreCC) { if (cc == null) continue; foreach (var c in meine) { Physics.IgnoreCollision(cc, c, true); paare++; } }
+            }
+            if (!alle.Contains(this)) alle.Add(this);
+            GegenseitigPaare += paare;
+        }
+        catch (Exception e) { Log.Warning("[Figuren] Gegenseitig: " + e.Message); }
+    }
+
+    public static int GegenseitigPaare;
 
     void Zone(Transform a, Transform b, string tag, float r)
     {

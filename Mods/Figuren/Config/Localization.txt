@@ -10,3 +10,5 @@ figurHugh,entityclasses,Entity,,,NPC Hugh,Figur Hugh
 figurRekt,entityclasses,Entity,,,NPC Rekt,Figur Rekt
 immoSchild,blocks,Block,,,Property for sale sign,Immobilien-Schild
 immoSchildDesc,blocks,Block,,,"Place it on a wall, then enter city, type and price. Bankers and mayors of that city will know the offer.","An die Wand setzen, dann Stadt, Art und Preis eintragen. Banker und Bürgermeister dieser Stadt kennen das Angebot."
+immoServer,blocks,Block,,,Property server,Immobilien-Server
+immoServerDesc,blocks,Block,,,"Place it and press E: lists all property signs by city or company, with tabs for owned/for sale and sold.","Aufstellen und E drücken: zeigt alle Immobilien-Schilder nach Stadt oder Firma, mit Reitern für Besitz/Verkauf und Verkauft."

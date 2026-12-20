@@ -42,6 +42,7 @@ namespace Figuren.Spiel
             "npc körper            welche Knochen/Waffe die Körpersteuerung bei der nächsten Figur gefunden hat\n" +
             "npc lauf [schnell|0.4] nächste Figur (15 m) geht dorthin, wo du hinschaust (Test Typ 4)\n" +
             "npc lauf status|stop|zurück   Ergebnis / anhalten / zurück an ihren Platz\n" +
+            "npc boden [test]      Bodenbindung: Zähler / nächste Figur anheben und prüfen, ob sie sofort wieder unten steht\n" +
             "npc waffe <keine|pistole|mp|ak|schrotflinte>   Waffe der nächsten Figur (jede bewaffnete Figur wehrt sich gegen Zombies)\n" +
             "nf1 (oder npc f1)     ALLE Söldner feindlich (schießen auf Spieler, sind verwundbar)\n" +
             "nf2 (oder npc f2)     ALLE Söldner freundlich (nur Zombies)\n" +
@@ -236,6 +237,12 @@ namespace Figuren.Spiel
                             return Laufen.Starten(f, new Vector3(pl.X, pl.Y, pl.Z), 0.25f);
                         }
                         return Laufen.Starten(f, Laufen.Blickpunkt(spieler), tempo);
+                    }
+                case "boden":
+                    {
+                        var f = FigurenMod.NaechsteFigur(spieler, 15f);
+                        if (p.Count > 1 && p[1].ToLowerInvariant() == "test") return Waffen.BodenTest(f);
+                        return Waffen.BodenBericht(f);
                     }
                 case "körper":
                 case "koerper":

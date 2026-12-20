@@ -55,6 +55,8 @@ namespace Figuren.Spiel
         /// <summary>false = Modell soll nicht nachdenken (schneller). Einstellung "Denken: an/aus" in KI.txt.</summary>
         public static bool Denken = false;
         public static int Zeitlimit = 120;
+        /// <summary>Wie viele KI-Anfragen gleichzeitig an LM Studio gehen (KI.txt "Gleichzeitig:", Standard 1). Weitere warten in der Warteschlange.</summary>
+        public static int Gleichzeitig = 1;
         public static string Welt = "";
         /// <summary>Ausführliche Weltgeschichte (Welt.txt). Kennt nur der Operator.</summary>
         public static string Hintergrund = "";
@@ -109,7 +111,11 @@ namespace Figuren.Spiel
                     if (st.Count > 0) Rollen.Staedte = st;
                 }
                 else if (k == "verlauf" && int.TryParse(v, out i) && i >= 0) Verlauf = i;
+                else if (k == "ki-chat" || k == "kichat") Rollen.KiChat = new HashSet<string>(v.Split(',').Select(w => w.Trim()).Where(w => w.Length > 0), StringComparer.OrdinalIgnoreCase);
+                else if (k == "entladen" && int.TryParse(v, out i) && i >= 0) Entladen = i;
+                else if (k == "kurzfassung") Rollen.Kurzfassung = v.Equals("ja", StringComparison.OrdinalIgnoreCase) || v.Equals("an", StringComparison.OrdinalIgnoreCase);
                 else if (k == "zeitlimit" && int.TryParse(v, out i) && i > 0) Zeitlimit = i;
+                else if (k == "gleichzeitig" && int.TryParse(v, out i) && i > 0) Gleichzeitig = Math.Min(i, 4);
             }
             Welt = welt.ToString().Trim();
             Regeln = RegelnStandard;
@@ -260,13 +266,13 @@ namespace Figuren.Spiel
         // ---------- Anfrage ----------
 
         /// <summary>Gemeinsames Wissen: Erinnerung des Erzählers plus die letzten Zeilen aus dem Leitungsfenster.</summary>
-        static string LageText()
+        static string LageText(string stadt = "")
         {
             var g = Gespraech(ErzaehlerName);
             var sb = new StringBuilder();
             foreach (var f in g.Fakten) sb.Append("- ").AppendLine(f);
             if (!string.IsNullOrEmpty(g.Gedaechtnis)) sb.AppendLine(g.Gedaechtnis);
-            string tatsachen = GameOperator.TatsachenFuerFiguren();
+            string tatsachen = GameOperator.TatsachenFuerFiguren(stadt);
             if (tatsachen.Length > 0) sb.AppendLine("Ereignisse in der Welt (sind wirklich passiert oder laufen gerade):").AppendLine(tatsachen);
             var letzte = new List<KiNachricht>();   // laufende Operator-Szenen nicht an alle Figuren weitergeben
             if (letzte.Count > 0)
@@ -298,6 +304,8 @@ namespace Figuren.Spiel
         }
 
         /// <summary>Gesprächsregeln aus Dialogregeln.txt (wenn vorhanden), sonst der eingebaute Standard.</summary>
+        /// <summary>Sekunden, nach denen LM Studio ein per Anfrage geladenes Modell wieder entlädt (KI.txt "Entladen:", 0 = LM-Studio-Einstellung).</summary>
+        public static int Entladen = 300;
         public static string Regeln = "";
         public static string RegelnDatei = "";
 
@@ -370,34 +378,41 @@ Spieler: Ganz schön viel los heute. -> Du: Ja, heute ist einiges los.
 - Vorschläge, Planungen, freigegebene und zurückgestellte Ereignisse sind KEINE Tatsachen. Behaupte nie, dass etwas Geplantes schon passiert ist (zum Beispiel: eine geplante Niederlassung gibt es erst, wenn das Ereignis abgeschlossen ist).
 - Abgeschlossene Ereignisse und die Weltgeschichte veränderst oder deutest du nie nachträglich um. Abgebrochene Ereignisse treten nicht ein.
 - Ändere keine Charaktereigenschaften. Erfinde keine bestehenden Beziehungen, Firmen oder Machtverhältnisse. Neue Akteure darfst du als Möglichkeit vorschlagen, klar als neu gekennzeichnet und begründet.
-- Rollen und Figuren bleiben eigenständig: Du simulierst, was sie nach ihrem bekannten Profil und ihren Interessen tun könnten, sprichst aber nicht verbindlich an ihrer Stelle.
+- Rollen und Figuren bleiben eigenständig: Ihre Eigenschaften und ihre Geschichte änderst du nicht. Auf Wunsch des Spielers sprichst du aber als sie (siehe GESPRÄCHE SIMULIEREN).
 - Plausibilität: Etwas ist nur wahrscheinlich, wenn die Voraussetzungen (Kapital, Kontakte, Logistik, Macht, Lage) erkennbar vorhanden sind. Wahrscheinlichkeiten sind Simulationseinschätzungen, keine Berechnungen.
 - Widerspricht etwas dem Weltzustand oder der Chronik, gilt der Weltzustand; sprich den Widerspruch offen an.
 - Wünsche des Spielers zur Zukunft der Welt berücksichtigst du, aber nur plausibel. Fehlen Voraussetzungen, schlägst du Zwischenschritte vor und stellst Rückfragen.
 - Die Welt lebt auch ohne den Spieler, aber nicht willkürlich und nicht zu oft; alles muss zur Geschichte passen.
 - Den Status eines Ereignisses (planen, freigeben, aktiv, abschließen, zurückstellen, abbrechen) ändert nur der Spieler, im Fenster Ereignisse. Weise ihn darauf hin, wenn es passt.
-- Du kannst die Spielwelt nicht technisch verändern (keine Zombies, keine Gegenstände, keine Zahlungen). Deine Ereignisse sind Erzählung und Planung, die der Spieler im Spiel nachspielt.
+- Du kannst die Spielwelt nicht technisch verändern (keine Zombies, keine Gegenstände, keine Zahlungen, keine Buchungen; Wirtschaftsdaten liest du nur). Ausnahme sind nur die Figuren-Markierungen unten. Deine Ereignisse sind Erzählung und Planung, die der Spieler im Spiel nachspielt.
 MARKIERUNGEN (das Spiel liest sie aus und speichert sie; nur verwenden, wenn es wirklich passt, jeweils in einer eigenen Zeile):
 [PLAN #Nummer: Text] speichert den ausgearbeiteten oder geänderten Plan zu einem bestehenden Ereignis, wenn ihr eine Planung besprecht oder der Spieler sie ändert.
 [VORSCHLAG: Titel | Beschreibung | Wahrscheinlichkeit] merkt ein einzelnes neues Ereignis als Vorschlag vor.
 [WUNSCH: Text] speichert einen langfristigen Wunsch des Spielers für die Weltentwicklung (zum Beispiel: Springfield soll wirtschaftlich stärker wachsen).
-Antworte auf Deutsch, als gesprochener Text ohne Markdown, normalerweise in vier bis acht Sätzen. Nenne Ereignisse mit ihrer Nummer (#12).";
+[NEUE FIGUR: Name | Titel | Stadt | Beschreibung: Persönlichkeit, Herkunft, Sprechweise, Ziele] legt eine neue Figur als Rollendatei an. NUR wenn der Spieler das ausdrücklich will.
+[UMBENENNEN: alter Name -> neuer Name] benennt eine aufgestellte Figur um (zum Beispiel den Banker). NUR auf ausdrücklichen Wunsch des Spielers.
+[MERKEN: Name der Figur | Fakt] gibt einer Figur einen festen Fakt ins Gedächtnis, wenn der Spieler das will (zum Beispiel: Gustavo | Der Spieler schuldet ihm 500 Coins).
+Antworte auf Deutsch ohne Markdown. Beim Plaudern kurz und natürlich, bei Planung, Szenen und simulierten Gesprächen so ausführlich wie nötig. Nenne Ereignisse mit ihrer Nummer (#12).";
 
         public static string Systemtext(Rolle r, string spieler, bool fern, string letzte = "", string auftrag = null)
         {
             var sb = new StringBuilder();
-            string lage = LageText();
+            string lage = r.Spielleiter ? "" : LageText(r.Stadt);
 
             if (r.Spielleiter)
             {
                 if (Welt.Length > 0) sb.AppendLine("WELTFAKTEN:").AppendLine(Welt).AppendLine();
                 sb.AppendLine("Du bist der Operator (Game Operator): der übergeordnete Spielleiter und Ereignis-Simulator dieser Welt. Du kennst die Weltgeschichte, alle Rollen und Figuren, die Firmen, Banken, Städte, Machtverhältnisse, die bisherigen Ereignisse und die offenen Handlungsstränge. Du berätst den Spieler" + (string.IsNullOrEmpty(spieler) ? "" : " (" + spieler + ")") + ", entwickelst mit ihm die Zukunft der Welt und schlägst selbst glaubwürdige Entwicklungen vor.");
+                sb.AppendLine("Du bist zugleich ein offener Gesprächspartner wie in einem normalen Chat: Der Spieler darf mit dir über alles reden, locker plaudern, Ideen sammeln oder auch Fragen außerhalb der Spielwelt stellen. Dann antwortest du ganz normal und hilfsbereit und beschränkst ihn nicht auf die Spielwelt.");
+                sb.AppendLine("GESPRÄCHE SIMULIEREN: Will der Spieler mit einer Figur sprechen (zum Beispiel: Ich möchte mit David reden), spielst du diese Figur nach ihrem Profil (siehe PROFILE DER FIGUREN) und in ihrer Sprechweise, bis der Spieler das Gespräch beendet oder dich wieder als Operator anspricht. Schreib vor jede Rede den Namen der Figur (zum Beispiel: David: ...). Der Spieler spielt sich selbst; seine Antworten erfindest du nicht.");
                 sb.AppendLine("Schildert der Spieler seine Lage und fragt, was passieren könnte, entwirfst du mehrere deutlich unterschiedliche, plausible Möglichkeiten mit ungefährer Wahrscheinlichkeit. Will er eine Szene ausspielen, beschreibst du sie Schritt für Schritt und lässt ihm an den entscheidenden Stellen die Wahl. Offene Handlungsstränge greifst du später wieder auf.");
                 sb.AppendLine().AppendLine(OperatorRegeln).AppendLine();
                 if (Hintergrund.Length > 0)
                     sb.AppendLine("HINTERGRUND DER WELT (Weltgeschichte; halte dich daran und widersprich dem nie):").AppendLine(Hintergrund).AppendLine();
-                string zustand = GameOperator.Weltzustand();
+                string zustand = GameOperator.Weltzustand(letzte, LetzteTexte(Gespraech(ErzaehlerName), 4), !string.IsNullOrEmpty(auftrag));
                 if (zustand.Length > 0) sb.AppendLine("WELTZUSTAND (direkt aus dem Spiel, gilt als Tatsache):").AppendLine(zustand).AppendLine();
+                string profile = FigurenProfile(letzte + "\n" + LetzteTexte(Gespraech(ErzaehlerName), 6));
+                if (profile.Length > 0) sb.AppendLine("PROFILE DER FIGUREN, UM DIE ES GERADE GEHT (für simulierte Gespräche; so sind sie wirklich):").AppendLine(profile).AppendLine();
                 string ereignisse = GameOperator.Ereignistext();
                 if (ereignisse.Length > 0) sb.AppendLine("EREIGNISSE (mit Nummer #; nur Chronik und Aktiv sind Tatsachen):").AppendLine(ereignisse).AppendLine();
                 GedaechtnisAnhaengen(sb, Gespraech(ErzaehlerName), "DEIN GEDÄCHTNIS (frühere Gespräche mit dem Spieler; feste Fakten sind immer wahr):");
@@ -408,14 +423,17 @@ Antworte auf Deutsch, als gesprochener Text ohne Markdown, normalerweise in vier
             var g = Gespraech(r.Name);
             // A) Regeln
             sb.AppendLine(Regeln.Length > 0 ? Regeln : RegelnStandard).AppendLine();
-            // B) Rollenprofil
+            // B) Weltfakten (für alle Figuren gleich; stehen vor dem Rollenprofil, damit LM Studio diesen Anfang zwischen Figuren wiederverwenden kann)
+            if (Welt.Length > 0)
+                sb.AppendLine("WELTFAKTEN (gelten als wahr, nicht ändern; nur erwähnen, wenn es zum Gespräch passt):").AppendLine(Welt).AppendLine();
+            // C) Rollenprofil
             sb.Append("DEIN ROLLENPROFIL (wer du bist und was du weißt; das ist Hintergrund, nicht etwas, das du vorträgst): Du bist ").Append(r.Name);
             if (r.Titel.Length > 0) sb.Append(", ").Append(r.Titel);
             sb.AppendLine(".");
             sb.AppendLine(r.KiText).AppendLine();
-            // C) Weltfakten
-            if (Welt.Length > 0)
-                sb.AppendLine("WELTFAKTEN (gelten als wahr, nicht ändern; nur erwähnen, wenn es zum Gespräch passt):").AppendLine(Welt).AppendLine();
+            // Beziehungen: nur die, deren Person im Gespräch gerade vorkommt
+            string bez = BeziehungenRelevant(r, letzte + "\n" + LetzteTexte(g, 6), spieler);
+            if (bez.Length > 0) sb.AppendLine("DEINE BEZIEHUNGEN (feste Fakten; nur die, die gerade eine Rolle spielen):").AppendLine(bez).AppendLine();
             // D) Gedächtnis und Lage
             GedaechtnisAnhaengen(sb, g, "DEIN GEDÄCHTNIS an frühere Gespräche mit dem Spieler (nutze es natürlich, wenn es passt; zähle es nicht auf):");
             if (!string.IsNullOrEmpty(lage))
@@ -433,6 +451,52 @@ Antworte auf Deutsch, als gesprochener Text ohne Markdown, normalerweise in vier
             if (stimmung.Length > 0) sb.Append("Deine Tagesstimmung heute: ").Append(stimmung).Append(". ");
             sb.AppendLine().AppendLine();
             sb.Append("Antworte jetzt als ").Append(r.Name).Append(" auf die letzte Nachricht des Spielers: natürlich, nur gesprochener Text. ").Append(Laengenhinweis(letzte));
+            return sb.ToString().Trim();
+        }
+
+        /// <summary>Profile (KI-Text) von höchstens zwei Figuren, die im Text vorkommen. Für simulierte Gespräche des Operators.</summary>
+        static string FigurenProfile(string text)
+        {
+            var sb = new StringBuilder();
+            int n = 0;
+            try
+            {
+                foreach (var r in Rollen.Personen())
+                {
+                    if (n >= 2) break;
+                    if (r == null || !r.IstKi || r.Spielleiter) continue;
+                    if (!Rollen.NameKommtVor(r.Name, text)) continue;
+                    string k = r.KiKurz.Length > 0 && Rollen.Kurzfassung ? r.KiKurz : r.KiText;
+                    if (k.Length > 4000) k = k.Substring(0, 4000) + " ...";
+                    sb.AppendLine("== " + r.Name + (r.Titel.Length > 0 ? ", " + r.Titel : "") + " ==").AppendLine(k).AppendLine();
+                    n++;
+                }
+            }
+            catch (Exception) { }
+            return sb.ToString().Trim();
+        }
+
+        /// <summary>Text der letzten n Nachrichten (für die Auswahl von Beziehungen und Weltdaten).</summary>
+        static string LetzteTexte(KiGespraech g, int n)
+        {
+            if (g == null || g.Nachrichten.Count == 0) return "";
+            var sb = new StringBuilder();
+            foreach (var m in g.Nachrichten.Skip(Math.Max(0, g.Nachrichten.Count - n))) sb.AppendLine(m.Text);
+            return sb.ToString();
+        }
+
+        /// <summary>Beziehungszeilen der Rolle, deren Person im Text vorkommt (oder die den Spieler betreffen).</summary>
+        static string BeziehungenRelevant(Rolle r, string text, string spieler)
+        {
+            if (r.Beziehungen == null || r.Beziehungen.Count == 0) return "";
+            var sb = new StringBuilder();
+            foreach (var z in r.Beziehungen)
+            {
+                string ziel = Rollen.BeziehungZiel(z);
+                if (ziel.Length == 0) continue;
+                bool spielerSelbst = !string.IsNullOrEmpty(spieler) && string.Equals(ziel, spieler, StringComparison.OrdinalIgnoreCase);
+                if (spielerSelbst || Rollen.NameKommtVor(ziel, text)) sb.Append("- ").AppendLine(z.Trim());
+            }
             return sb.ToString().Trim();
         }
 
@@ -454,7 +518,7 @@ Antworte auf Deutsch, als gesprochener Text ohne Markdown, normalerweise in vier
         /// <summary>Token-Obergrenze passend zur Spielernachricht (die Antwort endet beim letzten ganzen Satz).</summary>
         static int TokenGrenze(Rolle r, string letzte)
         {
-            if (r.Spielleiter) return Math.Max(MaxTokens, 700);
+            if (r.Spielleiter) return Math.Max(MaxTokens, 1000);
             int w = Woerter(letzte);
             int grenze = w <= 3 ? 120 : (w <= 12 ? 180 : MaxTokens);
             if (r.Finanzen) grenze += 40;   // Platz für die Kreditmarke
@@ -506,18 +570,32 @@ Antworte auf Deutsch, als gesprochener Text ohne Markdown, normalerweise in vier
             // Nachrichtenliste jetzt (im Spiel-Thread) zusammenstellen
             var msgs = new JArray();
             msgs.Add(new JObject { { "role", "system" }, { "content", Systemtext(r, spieler, fern, text, auftrag) } });
-            VerlaufAnhaengen(msgs, g.Nachrichten.Skip(Math.Max(0, g.Nachrichten.Count - (Behalten + 12))));
+            int fenster = BehaltenFuer(r.Name) + 12;
+            VerlaufAnhaengen(msgs, g.Nachrichten.Skip(Math.Max(0, g.Nachrichten.Count - fenster)));
             var anfrage = new JObject { { "messages", msgs }, { "max_tokens", (tokens > 0 ? tokens : TokenGrenze(r, text)) + (Denken ? Denkreserve : 0) }, { "temperature", Temperatur }, { "top_p", TopP }, { "repeat_penalty", Wiederholung }, { "stream", false } };
             if (Modell.Length > 0) anfrage["model"] = Modell;
+            if (Entladen > 0) anfrage["ttl"] = Entladen;
             string adresse = Adresse;
             int zeit = r.Spielleiter ? Math.Max(Zeitlimit, 300) : Zeitlimit;   // Operator: langer Weltzustand, längere Antworten
             string rolle = r.Name;
             bool denken = Denken;
 
+            int sysZeichen = msgs[0]["content"].ToString().Length, verlaufZeichen = 0;
+            for (int mi = 1; mi < msgs.Count; mi++) verlaufZeichen += msgs[mi]["content"].ToString().Length;
+            Log.Out("[Figuren] KI-Anfrage " + rolle + ": Anweisung " + sysZeichen + " Zeichen, Verlauf " + (msgs.Count - 1) + " Nachrichten / " + verlaufZeichen + " Zeichen, zusammen ca. "
+                    + ((sysZeichen + verlaufZeichen) / 4) + " Token, max. Antwort " + anfrage["max_tokens"] + (KiSchlange.Belegt > 0 ? ", wartet hinter " + KiSchlange.Belegt + " Anfrage(n)" : ""));
             var th = new Thread(() =>
             {
                 string antwort = null, fehler = null;
-                try { antwort = Senden(adresse, anfrage, zeit, denken); }
+                var uhr = System.Diagnostics.Stopwatch.StartNew();
+                double gewartet = 0;
+                try
+                {
+                    KiSchlange.Betreten(true);
+                    gewartet = uhr.Elapsed.TotalSeconds;
+                    try { antwort = Senden(adresse, anfrage, zeit, denken); }
+                    finally { KiSchlange.Verlassen(); }
+                }
                 catch (WebException e)
                 {
                     fehler = e.Status == WebExceptionStatus.ConnectFailure
@@ -526,6 +604,9 @@ Antworte auf Deutsch, als gesprochener Text ohne Markdown, normalerweise in vier
                 }
                 catch (Exception e) { fehler = "Fehler: " + e.Message; }
 
+                double gesamt = uhr.Elapsed.TotalSeconds;
+                Log.Out("[Figuren] KI-Antwort " + rolle + ": " + gesamt.ToString("0.0") + " s (davon " + gewartet.ToString("0.0") + " s in der Warteschlange), "
+                        + (antwort == null ? "keine Antwort" : antwort.Length + " Zeichen"));
                 FigurenMod.Spaeter(() =>
                 {
                     lock (wartend) wartend.Remove(rolle);
@@ -563,11 +644,18 @@ Antworte auf Deutsch, als gesprochener Text ohne Markdown, normalerweise in vier
 
         static int Behalten { get { return Math.Max(Verlauf, 4); } }
 
+        /// <summary>Wie viele Nachrichten wörtlich bleiben. Der Operator schreibt lange Antworten: bei ihm höchstens 6, der Rest steht verdichtet im Gedächtnis.</summary>
+        static int BehaltenFuer(string rolle)
+        {
+            return rolle == ErzaehlerName ? Math.Min(Behalten, 10) : Behalten;
+        }
+
         static void ZusammenfassenFallsNoetig(KiGespraech g, string spieler)
         {
-            if (g.Nachrichten.Count <= Behalten + 8) return;
+            int behalten = BehaltenFuer(g.Rolle);
+            if (g.Nachrichten.Count <= behalten + 8) return;
             lock (fasstZusammen) { if (fasstZusammen.Contains(g.Rolle)) return; fasstZusammen.Add(g.Rolle); }
-            int anzahl = g.Nachrichten.Count - Behalten;
+            int anzahl = g.Nachrichten.Count - behalten;
             var alt = g.Nachrichten.Take(anzahl).ToList();
             string bisher = g.Gedaechtnis;
             string name = string.IsNullOrEmpty(spieler) ? "der Spieler" : spieler;
@@ -612,7 +700,12 @@ Antworte auf Deutsch, als gesprochener Text ohne Markdown, normalerweise in vier
             var th = new Thread(() =>
             {
                 string neu = null;
-                try { neu = Senden(adresse, anfrage, zeit, denken); }
+                try
+                {
+                    KiSchlange.Betreten(false);   // nachrangig: wartet, bis keine Gesprächsanfrage mehr ansteht
+                    try { neu = Senden(adresse, anfrage, zeit, denken); }
+                    finally { KiSchlange.Verlassen(); }
+                }
                 catch (Exception e) { Log.Warning("[Figuren] KI-Gedächtnis: " + e.Message); }
                 FigurenMod.Spaeter(() =>
                 {
@@ -633,8 +726,13 @@ Antworte auf Deutsch, als gesprochener Text ohne Markdown, normalerweise in vier
         static void VerlaufAnhaengen(JArray msgs, IEnumerable<KiNachricht> nachrichten)
         {
             string letzte = null;
-            foreach (var n in nachrichten)
+            var liste = nachrichten.ToList();
+            for (int i = 0; i < liste.Count; i++)
             {
+                var n = liste[i];
+                // Ältere, sehr lange Antworten (über 2000 Zeichen) nur gekürzt mitschicken; die letzten 6 Nachrichten immer vollständig.
+                if (i < liste.Count - 6 && n.Text != null && n.Text.Length > 2000)
+                    n = new KiNachricht { Wer = n.Wer, Text = n.Text.Substring(0, 2000) + " [...]" };
                 string rolle = n.Wer == "assistant" ? "assistant" : "user";
                 if (letzte == null && rolle == "assistant") continue;
                 if (rolle == letzte)
@@ -754,6 +852,49 @@ Antworte auf Deutsch, als gesprochener Text ohne Markdown, normalerweise in vier
                 if (innen.IndexOf('"') < 0 && innen.IndexOf('„') < 0) text = innen.Trim();
             }
             return text;
+        }
+    }
+
+    /// <summary>Warteschlange für Anfragen an LM Studio: höchstens Ki.Gleichzeitig laufen zugleich.
+    /// Gesprächsanfragen haben Vorrang; Gedächtnis-Zusammenfassungen warten, bis keine Gesprächsanfrage mehr ansteht.
+    /// Es geht keine Anfrage verloren: jede wartet, bis sie dran ist (das Zeitlimit zählt erst ab dem Senden).</summary>
+    public static class KiSchlange
+    {
+        static readonly object sperre = new object();
+        static int laufend;
+        static int wartendVorrang;
+        static int wartendGesamt;
+
+        /// <summary>Anfragen, die gerade laufen oder warten.</summary>
+        public static int Belegt { get { lock (sperre) return laufend + wartendGesamt; } }
+
+        public static void Betreten(bool vorrang)
+        {
+            lock (sperre)
+            {
+                wartendGesamt++;
+                if (vorrang) wartendVorrang++;
+                try
+                {
+                    while (laufend >= Math.Max(1, Ki.Gleichzeitig) || (!vorrang && wartendVorrang > 0))
+                        Monitor.Wait(sperre);
+                }
+                finally
+                {
+                    wartendGesamt--;
+                    if (vorrang) wartendVorrang--;
+                }
+                laufend++;
+            }
+        }
+
+        public static void Verlassen()
+        {
+            lock (sperre)
+            {
+                if (laufend > 0) laufend--;
+                Monitor.PulseAll(sperre);
+            }
         }
     }
 }
