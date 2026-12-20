@@ -112,7 +112,9 @@ namespace Figuren.Spiel
                 if (k >= 0 && (best < 0 || k < best)) { best = k; len = w.Length; }
             }
             if (best < 0) return "";
-            string rest = t.Substring(best + len);
+            string rest = t.Substring(best + len).TrimStart(' ', '\t');
+            // Nur mit Trennzeichen direkt hinter dem Wort: "Inhaber: X", "Eigentümer = X", "Inhaber \"X\"". Sonst z. B. "Der Besitzer ist tot" nicht lesen.
+            if (rest.Length == 0 || ":=-\"\u201E\u201C\u201D'".IndexOf(rest[0]) < 0) return "";
             rest = rest.TrimStart(' ', ':', '=', '-', '\u2013', '"', '\u201E', '\u201C', '\u201D', '\'', '\t');
             int ende = rest.IndexOfAny(new[] { ';', '|', '\n', '\r' });
             if (ende >= 0) rest = rest.Substring(0, ende);
@@ -204,7 +206,11 @@ namespace Figuren.Spiel
                 var gm = GameManager.Instance;
                 var welt = gm == null ? null : gm.World;
                 if (welt == null || i == null) return false;
-                var te = welt.GetTileEntity(0, new Vector3i(i.X, i.Y, i.Z)) as TileEntitySign;
+                var pos = new Vector3i(i.X, i.Y, i.Z);
+                // Nur das eigene Immobilien-Schild beschriften. Steht dort inzwischen etwas anderes, bleibt der Text des Spielers unangetastet.
+                var bv = welt.GetBlock(pos);
+                if (bv.Block == null || !(bv.Block is BlockImmobilienschild)) return false;
+                var te = welt.GetTileEntity(0, pos) as TileEntitySign;
                 if (te == null) return false;
                 string soll = SchildText(i);
                 var alt = te.GetAuthoredText();
